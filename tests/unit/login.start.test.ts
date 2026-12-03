@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { webcrypto } from "node:crypto";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { codeChallenge } from "../../src/login/encoding.js";
 import { OdooLogin } from "../../src/login/odoo-login.js";
@@ -10,11 +12,43 @@ const base = {
   redirectUri: "https://app.test/api/auth/odoo/callback",
 };
 
+/** RFC 7636, appendix B. */
+const RFC_VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const RFC_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+
 describe("codeChallenge", () => {
   it("matches RFC 7636's example", async () => {
-    expect(
-      await codeChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
-    ).toBe("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+    expect(await codeChallenge(RFC_VERIFIER)).toBe(RFC_CHALLENGE);
+  });
+});
+
+describe("getWebCrypto", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  /** encoding.ts afresh, so its memoised WebCrypto is looked up again. */
+  async function freshEncoding() {
+    vi.resetModules();
+    return import("../../src/login/encoding.js");
+  }
+
+  it("falls back to node:crypto without a global crypto (Node 18)", async () => {
+    vi.stubGlobal("crypto", undefined);
+    const encoding = await freshEncoding();
+    expect(await encoding.getWebCrypto()).toBe(webcrypto);
+    expect(await encoding.codeChallenge(RFC_VERIFIER)).toBe(RFC_CHALLENGE);
+    expect(await encoding.randomToken()).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
+  it("falls back to node:crypto when the global crypto has no subtle (jsdom)", async () => {
+    vi.stubGlobal("crypto", {
+      getRandomValues: webcrypto.getRandomValues.bind(webcrypto),
+    });
+    const encoding = await freshEncoding();
+    expect(await encoding.getWebCrypto()).toBe(webcrypto);
+    expect(await encoding.codeChallenge(RFC_VERIFIER)).toBe(RFC_CHALLENGE);
   });
 });
 

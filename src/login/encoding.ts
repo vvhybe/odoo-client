@@ -1,16 +1,23 @@
 let webCryptoPromise: Promise<Crypto> | undefined;
 
 /**
- * WebCrypto from `globalThis.crypto`, or from `node:crypto` on Node 18, which
- * has no global `crypto`. The import is hidden from bundlers so a browser or
- * React build never tries to resolve `node:crypto`. Resolved once.
+ * Not a literal in `import()`, so no bundler tries to resolve it: esbuild
+ * ignores the webpack and vite comments and fails on a literal `node:crypto`.
+ */
+const NODE_CRYPTO = "node:crypto";
+
+/**
+ * WebCrypto from `globalThis.crypto`, or from `node:crypto` where the global
+ * has no `subtle`: Node 18 has no global `crypto`, and jsdom's has no
+ * `subtle`. A browser or React build never resolves `node:crypto`. Resolved
+ * once.
  */
 export function getWebCrypto(): Promise<Crypto> {
-  webCryptoPromise ??= globalThis.crypto
+  webCryptoPromise ??= globalThis.crypto?.subtle
     ? Promise.resolve(globalThis.crypto)
     : (
         import(
-          /* webpackIgnore: true */ /* @vite-ignore */ "node:crypto"
+          /* webpackIgnore: true */ /* @vite-ignore */ NODE_CRYPTO
         ) as Promise<{ webcrypto: Crypto }>
       ).then((m) => m.webcrypto);
   return webCryptoPromise;
