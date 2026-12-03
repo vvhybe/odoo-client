@@ -650,6 +650,8 @@ const BASE = 'http://app.invalid'; // a fixed placeholder origin
  * Only a path of this app ("/orders?x=1"), never another site and never the
  * login page itself. Control characters are refused because URL parsing drops
  * tabs and line breaks ("/\t/evil.test" would otherwise become another site).
+ * A path that resolves to "//…" is refused because parsing also resolves dot
+ * segments: "/..//evil.test" becomes "//evil.test", another site.
  */
 export function safePath(next: string | null): string {
   if (!next || !next.startsWith('/') || /[\u0000-\u001f\u007f\\]/.test(next)) {
@@ -657,7 +659,14 @@ export function safePath(next: string | null): string {
   }
   try {
     const url = new URL(next, BASE);
-    if (url.origin !== BASE || url.pathname === '/login') return '/';
+    if (
+      url.origin !== BASE ||
+      url.pathname.startsWith('//') ||
+      url.pathname === '/login' ||
+      url.pathname.startsWith('/login/')
+    ) {
+      return '/';
+    }
     return url.pathname + url.search + url.hash;
   } catch {
     return '/';
