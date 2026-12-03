@@ -5,7 +5,7 @@ let webCryptoPromise: Promise<Crypto> | undefined;
  * has no global `crypto`. The import is hidden from bundlers so a browser or
  * React build never tries to resolve `node:crypto`. Resolved once.
  */
-function getWebCrypto(): Promise<Crypto> {
+export function getWebCrypto(): Promise<Crypto> {
   webCryptoPromise ??= globalThis.crypto
     ? Promise.resolve(globalThis.crypto)
     : (
@@ -26,7 +26,7 @@ export function base64UrlEncode(bytes: Uint8Array): string {
     .replace(/=+$/, "");
 }
 
-export function base64UrlDecode(text: string): Uint8Array {
+export function base64UrlDecode(text: string): Uint8Array<ArrayBuffer> {
   const base64 = text.replace(/-/g, "+").replace(/_/g, "/");
   const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="));
   return Uint8Array.from(binary, (char) => char.charCodeAt(0));

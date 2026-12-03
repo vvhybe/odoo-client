@@ -1,9 +1,22 @@
+import { OdooLoginError } from "../errors/odoo.errors.js";
+import { OdooConnect } from "../index.js";
+import { safeFetch } from "../utils/retry.js";
 import { codeChallenge, randomToken } from "./encoding.js";
+import { verifyIdToken } from "./jwt.js";
 
-import type { OdooVersion } from "../types/index.js";
+import type { OdooSession, OdooVersion } from "../types/index.js";
+import type { OdooLoginClaims } from "./jwt.js";
 
 const DEFAULT_SCOPE = ["openid", "profile", "odoo_session"];
 const AUTHORIZE_PATH = "/bbg_auth_provider/authorize";
+const TOKEN_PATH = "/bbg_auth_provider/token";
+const JWKS_PATH = "/bbg_auth_provider/jwks";
+const DEFAULT_TIMEOUT = 30_000;
+
+/** An Odoo address without its trailing slash(es). */
+function trimUrl(url: string): string {
+  return url.replace(/\/+$/, "");
+}
 
 export interface OdooLoginConfig {
   /** Odoo address the server reaches (token and JWKS calls). */
@@ -27,12 +40,53 @@ export interface OdooLoginKeep {
   codeVerifier: string;
 }
 
+/** What `finish` gives back once Odoo's answer is checked. */
+export interface OdooLoginResult {
+  claims: OdooLoginClaims;
+  /** The access token, for `userinfo`. */
+  accessToken: string;
+  /** The Odoo session, when the `odoo_session` scope was granted. */
+  session: OdooSession | null;
+  /** A client already logged in with `session`, or null. */
+  odoo: OdooConnect | null;
+}
+
+/** The `session_id` Odoo sets in its `Set-Cookie` headers, if any. */
+function readSessionCookie(headers: Headers): string | null {
+  const lines =
+    typeof headers.getSetCookie === "function"
+      ? headers.getSetCookie()
+      : [headers.get("set-cookie") ?? ""];
+  for (const line of lines) {
+    const match = /(?:^|[\s,;])session_id=([^;,\s]+)/.exec(line);
+    if (match) return match[1]!;
+  }
+  return null;
+}
+
+async function readJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch {
+    return undefined;
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
 /**
  * Log a user in through Odoo with OpenID Connect and PKCE.
- * `start` builds the address to send the browser to.
+ * `start` builds the address to send the browser to; `finish` checks what
+ * comes back and gives the claims and, when allowed, an Odoo session.
  */
 export class OdooLogin {
   private readonly config: OdooLoginConfig;
+  /** Public keys already fetched, by `kid`. */
+  private readonly keys = new Map<string, JsonWebKey>();
 
   constructor(config: OdooLoginConfig) {
     this.config = config;
@@ -62,7 +116,7 @@ export class OdooLogin {
       code_challenge_method: "S256",
     });
     const authorizeTarget = `${AUTHORIZE_PATH}?${authorize.toString()}`;
-    const origin = (options.browserUrl ?? this.config.url).replace(/\/+$/, "");
+    const origin = trimUrl(options.browserUrl ?? this.config.url);
 
     if (!this.config.db) {
       return { url: `${origin}${authorizeTarget}`, keep };
@@ -73,5 +127,174 @@ export class OdooLogin {
       redirect: authorizeTarget,
     });
     return { url: `${origin}/web/login?${login.toString()}`, keep };
+  }
+
+  /**
+   * Handle the callback: check `state`, swap the code, check the ID token.
+   * Throws `OdooLoginError` for every refusal.
+   */
+  async finish(input: {
+    code: string | null;
+    state: string | null;
+    error?: string | null;
+    expected: OdooLoginKeep;
+  }): Promise<OdooLoginResult> {
+    const { expected } = input;
+    if (input.error === "access_denied") {
+      throw new OdooLoginError("access_denied", "The user was not let in");
+    }
+    if (input.error) {
+      throw new OdooLoginError("odoo_error", `Odoo answered: ${input.error}`);
+    }
+    if (!input.state || input.state !== expected.state) {
+      throw new OdooLoginError("state_mismatch", "The state does not match");
+    }
+    if (!input.code) {
+      throw new OdooLoginError("odoo_error", "Odoo sent no code");
+    }
+
+    const { config } = this;
+    const url = trimUrl(config.url);
+    const timeout = config.timeout ?? DEFAULT_TIMEOUT;
+    const cookie = await this.openDatabase(url, timeout);
+    const cookieHeader: Record<string, string> = cookie
+      ? { Cookie: `session_id=${cookie}` }
+      : {};
+
+    const tokens = await this.exchange(
+      url,
+      timeout,
+      input.code,
+      expected,
+      cookieHeader,
+    );
+    const idToken = tokens["id_token"];
+    const accessToken = tokens["access_token"];
+    if (typeof idToken !== "string" || typeof accessToken !== "string") {
+      throw new OdooLoginError("odoo_error", "Odoo sent no tokens");
+    }
+
+    let refetched = false;
+    const claims = await verifyIdToken(idToken, {
+      issuer: new URL(url).origin,
+      audience: config.clientId,
+      nonce: expected.nonce,
+      key: async (kid) => {
+        if (!this.keys.has(kid) && !refetched) {
+          // An unseen kid: Odoo may have rotated its key. Ask once.
+          refetched = true;
+          await this.fetchKeys(url, timeout, cookieHeader);
+        }
+        return this.keys.get(kid) ?? null;
+      },
+    });
+
+    const granted = tokens["odoo_session"];
+    if (granted === undefined || granted === null) {
+      return { claims, accessToken, session: null, odoo: null };
+    }
+    const odooSession = asRecord(granted);
+    if (
+      !odooSession ||
+      typeof odooSession["id"] !== "string" ||
+      odooSession["id"] === "" ||
+      typeof odooSession["db"] !== "string" ||
+      typeof odooSession["uid"] !== "number"
+    ) {
+      throw new OdooLoginError("no_session", "Odoo's session is malformed");
+    }
+    const session: OdooSession = {
+      uid: odooSession["uid"],
+      db: odooSession["db"],
+      username: claims.preferred_username ?? "",
+      sessionId: odooSession["id"],
+    };
+    const odoo = new OdooConnect({
+      url,
+      db: session.db,
+      session,
+      ...(config.timeout !== undefined && { timeout: config.timeout }),
+      ...(config.version !== undefined && { version: config.version }),
+    });
+    return { claims, accessToken, session, odoo };
+  }
+
+  /** Names the database, so Odoo's cookie is the one of that database. */
+  private async openDatabase(
+    url: string,
+    timeout: number,
+  ): Promise<string | null> {
+    if (!this.config.db) return null;
+    const response = await safeFetch(
+      `${url}/web/login?${new URLSearchParams({ db: this.config.db }).toString()}`,
+      { method: "GET", redirect: "manual" },
+      timeout,
+    );
+    return readSessionCookie(response.headers);
+  }
+
+  private async exchange(
+    url: string,
+    timeout: number,
+    code: string,
+    expected: OdooLoginKeep,
+    cookie: Record<string, string>,
+  ): Promise<Record<string, unknown>> {
+    const { clientId, clientSecret, redirectUri } = this.config;
+    const response = await safeFetch(
+      `${url}${TOKEN_PATH}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Authorization: `Basic ${btoa(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`)}`,
+          ...cookie,
+        },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          redirect_uri: redirectUri,
+          code_verifier: expected.codeVerifier,
+        }).toString(),
+      },
+      timeout,
+    );
+    const body = asRecord(await readJson(response));
+    if (response.status === 401) {
+      throw new OdooLoginError("invalid_client", "Odoo refused the client");
+    }
+    if (response.status === 400 && typeof body?.["error"] === "string") {
+      throw new OdooLoginError(
+        "invalid_grant",
+        `Odoo refused the code: ${body["error"]}`,
+      );
+    }
+    if (!response.ok || !body) {
+      throw new OdooLoginError(
+        "odoo_error",
+        `Odoo's token call failed (${response.status})`,
+      );
+    }
+    return body;
+  }
+
+  private async fetchKeys(
+    url: string,
+    timeout: number,
+    cookie: Record<string, string>,
+  ): Promise<void> {
+    const response = await safeFetch(
+      `${url}${JWKS_PATH}`,
+      { method: "GET", headers: cookie },
+      timeout,
+    );
+    const keys = asRecord(await readJson(response))?.["keys"];
+    if (!response.ok || !Array.isArray(keys)) return;
+    for (const entry of keys) {
+      const key = asRecord(entry);
+      if (key && typeof key["kid"] === "string") {
+        this.keys.set(key["kid"], key as JsonWebKey);
+      }
+    }
   }
 }

@@ -167,4 +167,9 @@ export {
   TYPEGEN_HEADER,
 } from "./typegen/generate.js";
 export { OdooLogin } from "./login/odoo-login.js";
-export type { OdooLoginConfig, OdooLoginKeep } from "./login/odoo-login.js";
+export type {
+  OdooLoginConfig,
+  OdooLoginKeep,
+  OdooLoginResult,
+} from "./login/odoo-login.js";
+export type { OdooLoginClaims } from "./login/jwt.js";
