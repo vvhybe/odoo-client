@@ -1,0 +1,49 @@
+let webCryptoPromise: Promise<Crypto> | undefined;
+
+/**
+ * WebCrypto from `globalThis.crypto`, or from `node:crypto` on Node 18, which
+ * has no global `crypto`. The import is hidden from bundlers so a browser or
+ * React build never tries to resolve `node:crypto`. Resolved once.
+ */
+function getWebCrypto(): Promise<Crypto> {
+  webCryptoPromise ??= globalThis.crypto
+    ? Promise.resolve(globalThis.crypto)
+    : (
+        import(
+          /* webpackIgnore: true */ /* @vite-ignore */ "node:crypto"
+        ) as Promise<{ webcrypto: Crypto }>
+      ).then((m) => m.webcrypto);
+  return webCryptoPromise;
+}
+
+/** Base64url without padding (RFC 4648 section 5). */
+export function base64UrlEncode(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+export function base64UrlDecode(text: string): Uint8Array {
+  const base64 = text.replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="));
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+
+/** `bytes` random bytes as base64url: 43 characters for the default 32. */
+export async function randomToken(bytes = 32): Promise<string> {
+  const crypto = await getWebCrypto();
+  return base64UrlEncode(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+
+/** PKCE `S256` challenge: base64url(SHA-256(verifier)). */
+export async function codeChallenge(verifier: string): Promise<string> {
+  const crypto = await getWebCrypto();
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(verifier),
+  );
+  return base64UrlEncode(new Uint8Array(digest));
+}

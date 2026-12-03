@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+
+import { codeChallenge } from "../../src/login/encoding.js";
+import { OdooLogin } from "../../src/login/odoo-login.js";
+
+const base = {
+  url: "https://odoo.test",
+  clientId: "cid",
+  clientSecret: "secret",
+  redirectUri: "https://app.test/api/auth/odoo/callback",
+};
+
+describe("codeChallenge", () => {
+  it("matches RFC 7636's example", async () => {
+    expect(
+      await codeChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+    ).toBe("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+  });
+});
+
+describe("OdooLogin.start", () => {
+  it("builds the authorize URL", async () => {
+    const { url, keep } = await new OdooLogin(base).start();
+    const parsed = new URL(url);
+    expect(`${parsed.origin}${parsed.pathname}`).toBe(
+      "https://odoo.test/bbg_auth_provider/authorize",
+    );
+    const q = parsed.searchParams;
+    expect(q.get("response_type")).toBe("code");
+    expect(q.get("client_id")).toBe("cid");
+    expect(q.get("redirect_uri")).toBe(base.redirectUri);
+    expect(q.get("scope")).toBe("openid profile odoo_session");
+    expect(q.get("state")).toBe(keep.state);
+    expect(q.get("nonce")).toBe(keep.nonce);
+    expect(q.get("code_challenge")).toBe(
+      await codeChallenge(keep.codeVerifier),
+    );
+    expect(q.get("code_challenge_method")).toBe("S256");
+    for (const v of [keep.state, keep.nonce, keep.codeVerifier]) {
+      expect(v).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    }
+    expect(new Set([keep.state, keep.nonce, keep.codeVerifier]).size).toBe(3);
+  });
+
+  it("uses a custom scope", async () => {
+    const { url } = await new OdooLogin({
+      ...base,
+      scope: ["openid", "email"],
+    }).start();
+    expect(new URL(url).searchParams.get("scope")).toBe("openid email");
+  });
+
+  it("goes through /web/login when db is set", async () => {
+    const { url } = await new OdooLogin({ ...base, db: "mydb" }).start({
+      browserUrl: "https://public.test/",
+    });
+    const parsed = new URL(url);
+    expect(`${parsed.origin}${parsed.pathname}`).toBe(
+      "https://public.test/web/login",
+    );
+    expect(parsed.searchParams.get("db")).toBe("mydb");
+    const redirect = parsed.searchParams.get("redirect") ?? "";
+    expect(redirect.startsWith("/bbg_auth_provider/authorize?")).toBe(true);
+    expect(new URLSearchParams(redirect.split("?")[1]).get("client_id")).toBe(
+      "cid",
+    );
+  });
+
+  it("defaults browserUrl to url, without a double slash", async () => {
+    const { url } = await new OdooLogin({
+      ...base,
+      url: "https://odoo.test/",
+    }).start();
+    expect(
+      url.startsWith("https://odoo.test/bbg_auth_provider/authorize?"),
+    ).toBe(true);
+  });
+});

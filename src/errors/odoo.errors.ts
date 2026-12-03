@@ -109,6 +109,27 @@ export class OdooConfigError extends OdooError {
   }
 }
 
+// ─── Login (OpenID Connect) ──────────────────────────────────────────────────
+
+export type OdooLoginErrorReason =
+  | "state_mismatch"
+  | "access_denied"
+  | "odoo_error"
+  | "invalid_client"
+  | "invalid_grant"
+  | "invalid_id_token"
+  | "no_session";
+
+export class OdooLoginError extends OdooError {
+  constructor(
+    public readonly reason: OdooLoginErrorReason,
+    message: string,
+  ) {
+    super(message, reason);
+    this.name = "OdooLoginError";
+  }
+}
+
 // ─── Factory ─────────────────────────────────────────────────────────────────
 
 /** JSON-RPC error code Odoo uses for an expired or invalid session. */
