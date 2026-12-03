@@ -454,13 +454,65 @@ describe("OdooLogin.finish", () => {
     it("a malformed odoo_session", async () => {
       for (const session of [
         "x",
-        { id: 1, db: "d", uid: 1 },
-        { id: "s", db: "d" },
+        { id: 1, db: "testdb", uid: 131 },
+        { id: "s", db: "testdb" },
       ]) {
         await mockOdoo({ session });
         expect(await reason(finish())).toBe("no_session");
       }
     });
+
+    it("an odoo_session without a database", async () => {
+      for (const db of ["", 5, undefined]) {
+        await mockOdoo({ session: { id: "sess-1", db, uid: 131 } });
+        expect(await reason(finish())).toBe("no_session");
+        expect(await reason(finish({}, new OdooLogin(withoutDb)))).toBe(
+          "no_session",
+        );
+      }
+    });
+
+    it("an odoo_session id that is not cookie-safe", async () => {
+      for (const id of [
+        "",
+        "a;b",
+        "a b",
+        "sess=1",
+        "a,b",
+        "sess\r\nSet-Cookie: x=1",
+        "sess.1",
+      ]) {
+        await mockOdoo({ session: { id, db: "testdb", uid: 131 } });
+        expect(await reason(finish())).toBe("no_session");
+      }
+    });
+
+    it("an odoo_session of another database than config.db", async () => {
+      await mockOdoo({ session: { id: "sess-1", db: "otherdb", uid: 131 } });
+      expect(await reason(finish())).toBe("no_session");
+    });
+
+    it("an odoo_session uid that is not a positive integer", async () => {
+      for (const uid of [0, -1, 1.5, "131"]) {
+        await mockOdoo({
+          idToken: await sign({ sub: String(uid) }),
+          session: { id: "sess-1", db: "testdb", uid },
+        });
+        expect(await reason(finish())).toBe("no_session");
+      }
+    });
+
+    it("an odoo_session of another user than the ID token's", async () => {
+      await mockOdoo({ session: { id: "sess-1", db: "testdb", uid: 7 } });
+      await expect(finish()).rejects.toThrow(/another user/);
+      expect(await reason(finish())).toBe("no_session");
+    });
+  });
+
+  it("takes the session's database as is without config.db", async () => {
+    await mockOdoo({ session: { id: "Ab-9_z", db: "proddb", uid: 131 } });
+    const result = await finish({}, new OdooLogin(withoutDb));
+    expect(result.session).toMatchObject({ db: "proddb", sessionId: "Ab-9_z" });
   });
 
   it("keeps the keys it fetched, per kid", async () => {

@@ -78,6 +78,53 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+/** Odoo's session ids are url-safe base64: nothing else goes in a cookie. */
+const SESSION_ID = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * The `odoo_session` of the token answer as an `OdooSession`. It is not
+ * signed, so it must name the database the app expects and the user the
+ * signed ID token names.
+ */
+function readOdooSession(
+  granted: unknown,
+  claims: OdooLoginClaims,
+  db: string | undefined,
+): OdooSession {
+  const odooSession = asRecord(granted);
+  const id = odooSession?.["id"];
+  const sessionDb = odooSession?.["db"];
+  const uid = odooSession?.["uid"];
+  if (
+    typeof id !== "string" ||
+    !SESSION_ID.test(id) ||
+    !isFilledString(sessionDb) ||
+    typeof uid !== "number" ||
+    !Number.isInteger(uid) ||
+    uid <= 0
+  ) {
+    throw new OdooLoginError("no_session", "Odoo's session is malformed");
+  }
+  if (db && sessionDb !== db) {
+    throw new OdooLoginError(
+      "no_session",
+      "Odoo's session is for another database",
+    );
+  }
+  if (uid !== Number(claims.sub)) {
+    throw new OdooLoginError(
+      "no_session",
+      "Odoo's session is for another user than the ID token's",
+    );
+  }
+  return {
+    uid,
+    db: sessionDb,
+    username: claims.preferred_username ?? "",
+    sessionId: id,
+  };
+}
+
 /** Longest part of the `error` parameter put in a message. */
 const ERROR_SHOWN_MAX = 64;
 
@@ -237,22 +284,7 @@ export class OdooLogin {
     if (granted === undefined || granted === null) {
       return { claims, accessToken, session: null, odoo: null };
     }
-    const odooSession = asRecord(granted);
-    if (
-      !odooSession ||
-      typeof odooSession["id"] !== "string" ||
-      odooSession["id"] === "" ||
-      typeof odooSession["db"] !== "string" ||
-      typeof odooSession["uid"] !== "number"
-    ) {
-      throw new OdooLoginError("no_session", "Odoo's session is malformed");
-    }
-    const session: OdooSession = {
-      uid: odooSession["uid"],
-      db: odooSession["db"],
-      username: claims.preferred_username ?? "",
-      sessionId: odooSession["id"],
-    };
+    const session = readOdooSession(granted, claims, config.db);
     const odoo = new OdooConnect({
       url,
       db: session.db,
