@@ -589,7 +589,7 @@ interface OdooLoginConfig {
 - `accessToken` is the access token, for Odoo's `userinfo` endpoint.
 - `session` and `odoo` come from the `odoo_session` scope. `session` is an `OdooSession` (`uid`, `db`, `username`, `sessionId`), and `odoo` is an `OdooConnect` already logged in with it (JSON-RPC). Both are `null` when Odoo did not grant that scope, for example if you left it out of `scope`.
 
-**What is checked in the ID token.** The algorithm must be `RS256`; the signature must match a key of Odoo's JWKS (fetched on demand, and once more if the `kid` is new); `iss` must be the origin of `url`; `aud` must be `clientId`; `exp` must not be past (60 seconds of leeway); and `nonce` must be the one from `start()`.
+**What is checked in the ID token.** The algorithm must be `RS256`; the signature must match a key of Odoo's JWKS (fetched on demand, and once more if the `kid` is new); `iss` must be the origin of `url`; `aud` must be `clientId`; `exp` must not be past (60 seconds of leeway); `nonce` must be the one from `start()`; and the required claims (`sub`, `iat`) must be present.
 
 <h3>
   <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
@@ -604,7 +604,7 @@ interface OdooLoginConfig {
 | `access_denied` | The user refused, or is not allowed to use the app (`?error=access_denied`). |
 | `odoo_error` | Odoo sent another `error`, sent no code or no tokens, or its token call failed. |
 | `invalid_client` | Odoo refused the client id or secret. |
-| `invalid_grant` | Odoo refused the code: expired (it lives 60 seconds), already used, or the PKCE check failed. |
+| `invalid_grant` | Odoo refused the code or the request (400): for example the code expired or was already used, or the PKCE check failed. |
 | `invalid_id_token` | The ID token failed one of the checks above. |
 | `no_session` | Odoo sent an `odoo_session` the client cannot use (malformed). |
 
@@ -644,9 +644,24 @@ export const login = new OdooLogin({
   redirectUri: `${required('APP_PUBLIC_URL')}/api/auth/odoo/callback`,
 });
 
-/** Only a local path ("/orders"), never another site ("//evil.test"). */
+const BASE = 'http://app.invalid'; // a fixed placeholder origin
+
+/**
+ * Only a path of this app ("/orders?x=1"), never another site and never the
+ * login page itself. Control characters are refused because URL parsing drops
+ * tabs and line breaks ("/\t/evil.test" would otherwise become another site).
+ */
 export function safePath(next: string | null): string {
-  return next && /^\/(?![/\\])/.test(next) ? next : '/';
+  if (!next || !next.startsWith('/') || /[\u0000-\u001f\u007f\\]/.test(next)) {
+    return '/';
+  }
+  try {
+    const url = new URL(next, BASE);
+    if (url.origin !== BASE || url.pathname === '/login') return '/';
+    return url.pathname + url.search + url.hash;
+  } catch {
+    return '/';
+  }
 }
 ```
 
@@ -749,7 +764,7 @@ An `OdooConnect` can start already logged in, without calling `authenticate()`. 
 
 ```ts
 const odoo = new OdooConnect({
-  url: process.env.ODOO_URL!,
+  url: required('ODOO_URL'), // the helper from the first example
   db: session.db,
   session, // { uid, db, username, sessionId }
 });
