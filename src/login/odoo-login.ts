@@ -1,4 +1,4 @@
-import { OdooLoginError } from "../errors/odoo.errors.js";
+import { OdooConfigError, OdooLoginError } from "../errors/odoo.errors.js";
 import { OdooConnect } from "../index.js";
 import { safeFetch } from "../utils/retry.js";
 import { codeChallenge, randomToken } from "./encoding.js";
@@ -143,6 +143,17 @@ function isFilledString(value: unknown): value is string {
   return typeof value === "string" && value !== "";
 }
 
+/** Whether `value` is an absolute `http:` or `https:` URL. */
+function isHttpUrl(value: unknown): boolean {
+  if (!isFilledString(value)) return false;
+  try {
+    const { protocol } = new URL(value);
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 /** Whether `value` is a `keep` from `start()`: three non-empty strings. */
 function isKeep(value: unknown): value is OdooLoginKeep {
   const keep = asRecord(value);
@@ -164,7 +175,23 @@ export class OdooLogin {
   /** Public keys already fetched, by `kid`. */
   private readonly keys = new Map<string, JsonWebKey>();
 
+  /** Throws `OdooConfigError` for a config it cannot use. */
   constructor(config: OdooLoginConfig) {
+    if (!isHttpUrl(config.url)) {
+      throw new OdooConfigError(
+        "config.url must be an absolute http or https URL",
+      );
+    }
+    for (const name of ["clientId", "clientSecret", "redirectUri"] as const) {
+      if (!isFilledString(config[name])) {
+        throw new OdooConfigError(`config.${name} is required`);
+      }
+    }
+    if (!isHttpUrl(config.redirectUri)) {
+      throw new OdooConfigError(
+        "config.redirectUri must be an absolute http or https URL",
+      );
+    }
     this.config = config;
   }
 

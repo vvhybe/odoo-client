@@ -2,8 +2,11 @@ import { webcrypto } from "node:crypto";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { OdooConfigError } from "../../src/errors/odoo.errors.js";
 import { codeChallenge } from "../../src/login/encoding.js";
 import { OdooLogin } from "../../src/login/odoo-login.js";
+
+import type { OdooLoginConfig } from "../../src/login/odoo-login.js";
 
 const base = {
   url: "https://odoo.test",
@@ -108,5 +111,42 @@ describe("OdooLogin.start", () => {
     expect(
       url.startsWith("https://odoo.test/bbg_auth_provider/authorize?"),
     ).toBe(true);
+  });
+});
+
+describe("new OdooLogin", () => {
+  it("refuses a config it cannot use, with OdooConfigError", () => {
+    for (const [name, value] of [
+      ["url", ""],
+      ["url", undefined],
+      ["url", "odoo.test"],
+      ["url", "/odoo"],
+      ["url", "ftp://odoo.test"],
+      ["url", "javascript:alert(1)"],
+      ["clientId", ""],
+      ["clientId", undefined],
+      ["clientSecret", ""],
+      ["clientSecret", undefined],
+      ["redirectUri", ""],
+      ["redirectUri", undefined],
+      ["redirectUri", "/api/auth/odoo/callback"],
+      ["redirectUri", "ftp://app.test/callback"],
+    ] as const) {
+      const config = { ...base, [name]: value } as unknown as OdooLoginConfig;
+      expect(() => new OdooLogin(config), `${name}: ${value}`).toThrow(
+        OdooConfigError,
+      );
+    }
+  });
+
+  it("accepts http and https addresses", () => {
+    expect(
+      () =>
+        new OdooLogin({
+          ...base,
+          url: "http://192.168.212.11:10000/",
+          redirectUri: "http://localhost:3000/api/auth/odoo/callback",
+        }),
+    ).not.toThrow();
   });
 });
