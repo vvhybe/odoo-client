@@ -466,6 +466,40 @@ describe("OdooLogin.finish", () => {
       expect(await reason(finish())).toBe("invalid_id_token");
     });
 
+    it("a token without a numeric exp", async () => {
+      const later = String(Math.floor(Date.now() / 1000) + 600);
+      for (const exp of [undefined, later]) {
+        await mockOdoo({ idToken: await sign({ exp }) });
+        await expect(finish()).rejects.toThrow(/no expiry/);
+        expect(await reason(finish())).toBe("invalid_id_token");
+      }
+    });
+
+    it("a payload swapped under a valid signature", async () => {
+      const [header, , signature] = (await sign({})).split(".");
+      const [, admin] = (await sign({ sub: "2", name: "Admin" })).split(".");
+      await mockOdoo({
+        idToken: `${header}.${admin}.${signature}`,
+        session: { id: "sess-1", db: "testdb", uid: 2 },
+      });
+      await expect(finish()).rejects.toThrow(/signature is wrong/);
+      expect(await reason(finish())).toBe("invalid_id_token");
+    });
+
+    it("an aud given as an array", async () => {
+      for (const aud of [["cid"], ["cid", "other"]]) {
+        await mockOdoo({ idToken: await sign({ aud }) });
+        await expect(finish()).rejects.toThrow(/another client/);
+        expect(await reason(finish())).toBe("invalid_id_token");
+      }
+    });
+
+    it("a token without iss", async () => {
+      await mockOdoo({ idToken: await sign({ iss: undefined }) });
+      await expect(finish()).rejects.toThrow(/issuer/);
+      expect(await reason(finish())).toBe("invalid_id_token");
+    });
+
     it("a key list Odoo could not give, as odoo_error: not a forgery", async () => {
       for (const jwks of [{}, { keys: "x" }, "x", [], null, undefined]) {
         await mockOdoo({ jwks });
@@ -489,11 +523,21 @@ describe("OdooLogin.finish", () => {
       }
     });
 
-    it("a key that cannot be imported", async () => {
-      await mockOdoo({
-        jwks: { keys: [{ kid: "k1", kty: "RSA", n: "x", e: "y" }] },
-      });
-      expect(await reason(finish())).toBe("invalid_id_token");
+    it("a key that cannot be imported for RS256 verify", async () => {
+      const ec = await subtle.generateKey(
+        { name: "ECDSA", namedCurve: "P-256" },
+        true,
+        ["sign", "verify"],
+      );
+      const ecJwk = await subtle.exportKey("jwk", ec.publicKey);
+      for (const key of [
+        { ...jwk, use: "enc" },
+        { ...ecJwk, kid: "k1" },
+      ]) {
+        await mockOdoo({ jwks: { keys: [key] } });
+        await expect(finish()).rejects.toThrow(/cannot be checked/);
+        expect(await reason(finish())).toBe("invalid_id_token");
+      }
     });
 
     it("a malformed odoo_session", async () => {
