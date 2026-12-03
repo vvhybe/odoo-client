@@ -118,6 +118,14 @@ export class OdooConnect {
   }
 
   /**
+   * Returns the `session_id` cookie value held after `authenticate()` (or
+   * given in `config.session`), so an app can store it. Null if there is none.
+   */
+  getSessionId(): string | null {
+    return this.jsonRpc.getSessionId();
+  }
+
+  /**
    * Clears the session. The next ORM call will require re-authentication.
    */
   disconnect(): void {
@@ -158,3 +166,10 @@ export {
   modelInterfaceName,
   TYPEGEN_HEADER,
 } from "./typegen/generate.js";
+export { OdooLogin } from "./login/odoo-login.js";
+export type {
+  OdooLoginConfig,
+  OdooLoginKeep,
+  OdooLoginResult,
+} from "./login/odoo-login.js";
+export type { OdooLoginClaims } from "./login/jwt.js";

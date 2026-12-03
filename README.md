@@ -31,6 +31,7 @@
 - **Retry & timeout** — reads are retried with exponential backoff on network failures and timeouts; errors returned by Odoo and calls that change data are never retried
 - **Async pagination** — `orm.paginate()` async generator for bulk record processing
 - **Zero dependencies** — uses native `fetch` (Node 18+, all browsers)
+- **Login with Odoo** — OpenID Connect with PKCE through `OdooLogin`, returning an Odoo session
 - **Typed errors** — `OdooAuthenticationError`, `OdooAccessError`, `OdooValidationError`, etc.
 
 <h2>
@@ -136,6 +137,7 @@ interface OdooConfig {
   retries?: number;      // Retries of a read after a network failure or timeout. Default: 3
   retryDelay?: number;   // Base backoff ms. Default: 500
   context?: OdooContext; // Merged into every RPC call
+  session?: OdooSession; // Start logged in with an existing session (JSON-RPC only; needs sessionId)
 }
 ```
 
@@ -155,6 +157,7 @@ interface OdooConfig {
 | `OdooConnect.connect(config)` | Create + authenticate in one step |
 | `odoo.authenticate()` | Authenticate and return the session |
 | `odoo.getSession()` | Returns current `OdooSession` or `null` |
+| `odoo.getSessionId()` | Returns the session id the client holds (so an app can store it), or `null` |
 | `odoo.disconnect()` | Clears the session |
 | `odoo.orm` | `OrmService` — see below |
 | `odoo.auth` | `AuthService` — low-level auth access |
@@ -480,6 +483,313 @@ await odoo.orm.write('sale.order', [orderId], {
   ] satisfies OdooCommand[],
 });
 ```
+
+<h2>
+  <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
+  <span style="vertical-align: middle;">Login with Odoo</span>
+</h2>
+
+`OdooLogin` lets a user sign in to your app with their Odoo account, through OpenID Connect with PKCE (`S256`). The user never types a password in your app, and your app can receive a ready-to-use Odoo session.
+
+It needs the Odoo module `bbg_auth_provider` on the Odoo side. Register your app there (Settings → Users & Companies → Connected Apps): you give it the return address (`redirectUri`), and Odoo gives you a client id and a client secret. Keep both on the server, for example in environment variables.
+
+<h3>
+  <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
+  <span style="vertical-align: middle;">The trip</span>
+</h3>
+
+1. Your server calls `login.start()`. It returns the Odoo address to send the browser to (`url`) and the values to remember (`keep`).
+2. The user signs in to Odoo, if they are not already, and allows your app.
+3. Odoo redirects the browser to your `redirectUri` with `?code=…&state=…`, or with `?error=…`.
+4. Your server calls `login.finish()` with those query parameters and the `keep` from step 1. It checks the `state`, swaps the code for tokens, verifies the ID token, and returns the claims and, when Odoo allows it, an Odoo session.
+
+```ts
+import { OdooLogin } from '@vvhybe/odoo-client';
+
+function required(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Missing environment variable ${name}`);
+  return value;
+}
+
+const login = new OdooLogin({
+  url: required('ODOO_URL'),
+  clientId: required('ODOO_CLIENT_ID'),
+  clientSecret: required('ODOO_CLIENT_SECRET'),
+  redirectUri: 'https://app.example.com/auth/callback',
+});
+
+const { url, keep } = await login.start();
+// Store `keep`, then redirect the browser to `url`.
+```
+
+```ts
+import {
+  OdooLoginError,
+  OdooNetworkError,
+  OdooTimeoutError,
+} from '@vvhybe/odoo-client';
+
+// In the handler of `redirectUri`, with `query` its URLSearchParams
+// and `keep` the value stored at the start:
+try {
+  const { claims, session, odoo } = await login.finish({
+    code: query.get('code'),
+    state: query.get('state'),
+    error: query.get('error'),
+    expected: keep,
+  });
+  console.log(claims.sub, claims.name, claims.email);
+  if (session && odoo) {
+    const partners = await odoo.orm.searchRead('res.partner', [], {
+      fields: ['name'],
+      limit: 5,
+    });
+    console.log(session.uid, odoo.getSessionId(), partners.length);
+  }
+} catch (error) {
+  if (error instanceof OdooLoginError) {
+    console.error('Login refused:', error.reason);
+  } else if (error instanceof OdooNetworkError || error instanceof OdooTimeoutError) {
+    console.error('Odoo could not be reached');
+  } else {
+    throw error;
+  }
+}
+```
+
+<h3>
+  <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
+  <span style="vertical-align: middle;"><code>OdooLogin</code></span>
+</h3>
+
+```ts
+interface OdooLoginConfig {
+  url: string;           // Odoo address your server reaches (token and key calls)
+  db?: string;           // Needed when the Odoo serves several databases
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;   // The return address registered for the app in Odoo
+  scope?: string[];      // Default: ['openid', 'profile', 'odoo_session']
+  timeout?: number;      // ms. Default: 30000
+  version?: OdooVersion; // Passed to the OdooConnect that finish() returns
+}
+```
+
+| Method | Description |
+| --- | --- |
+| `login.start({ browserUrl? })` | Returns `{ url, keep }`. `url` is where to send the browser. Pass `browserUrl` when the browser reaches Odoo at a different address than your server does (for example a public host against an internal one). It becomes the address the browser is sent to, so take it from your configuration or an allow-list, never from the request. |
+| `login.finish({ code, state, error?, expected })` | Checks the callback and returns `{ claims, accessToken, session, odoo }`. `expected` is the `keep` from `start()`. Throws `OdooLoginError` for every refusal, and `OdooNetworkError` or `OdooTimeoutError` when Odoo cannot be reached. |
+
+`new OdooLogin()` throws an `OdooConfigError` when `url` or `redirectUri` is not an absolute `http` or `https` address, or when `clientId`, `clientSecret` or `redirectUri` is empty.
+
+**`keep`** holds the `state`, the `nonce` and the PKCE `codeVerifier`. The callback is only safe if it comes back unchanged, so your app must seal it between the two requests, and nothing in the browser must be able to read or edit it. Use an httpOnly cookie, encrypted or signed, with `SameSite=Lax` (so the browser sends it back on Odoo's redirect; `Strict` would drop it), `Secure` in production, and a short life of about 10 minutes. Delete it once the callback is handled.
+
+**The result.**
+
+- `claims` are the verified ID token claims: `sub`, `name`, `preferred_username`, `email` and so on, depending on the scopes.
+- `accessToken` is the access token, for Odoo's `userinfo` endpoint, which your app calls itself. On an Odoo with several databases, that call also needs the database's `session_id` cookie (see "Several databases"), which the library does not expose; on a one-database Odoo it works as is.
+- `session` and `odoo` come from the `odoo_session` scope. `session` is an `OdooSession` (`uid`, `db`, `username`, `sessionId`), and `odoo` is an `OdooConnect` already logged in with it (JSON-RPC). Both are `null` when Odoo did not grant that scope, for example if you left it out of `scope`.
+
+**What is checked in the ID token.** The algorithm must be `RS256`; the signature must match a key of Odoo's JWKS (fetched on demand, and once more if the `kid` is new); `iss` must be the origin of `url`; `aud` must be `clientId`; `exp` must not be past (60 seconds of leeway); `nonce` must be the one from `start()`; and the required claims (`sub`, `iat`) must be present.
+
+**What is checked in `odoo_session`.** It is not signed, so its `uid` must be the ID token's `sub`, its `db` must be `db` when you set one, and its `id` must be cookie-safe.
+
+<h3>
+  <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
+  <span style="vertical-align: middle;">Login errors</span>
+</h3>
+
+`finish()` throws an `OdooLoginError`. Its `reason` (also its `code`) says what happened:
+
+| `reason` | When |
+| --- | --- |
+| `state_mismatch` | The `state` in the callback is missing or is not the one from `start()` (expired or forged request), or `expected` is missing or incomplete. It is checked first, so a forged `?error=…` link is a `state_mismatch` too. |
+| `access_denied` | The user refused, or is not allowed to use the app (`?error=access_denied`, with the right `state`). |
+| `odoo_error` | Odoo sent another `error`, sent no code or no tokens, its token call failed, or its signing keys could not be fetched. |
+| `invalid_client` | Odoo refused the client id or secret. |
+| `invalid_grant` | Odoo refused the code or the request (400): for example the code expired or was already used, or the PKCE check failed. |
+| `invalid_id_token` | The ID token failed one of the checks above. |
+| `no_session` | Odoo sent an `odoo_session` the client cannot use: malformed, for another database than `db`, or for another user than the ID token's. |
+
+When Odoo cannot be reached, `finish()` throws an `OdooNetworkError` or an `OdooTimeoutError` instead. These are not login refusals, and trying again may work. Handle all three.
+
+<h3>
+  <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
+  <span style="vertical-align: middle;">Several databases</span>
+</h3>
+
+When the Odoo serves several databases, set `db`. `start()` then sends the browser through `/web/login?db=…`, so the user signs in to that database, and `finish()` names the same database when it calls Odoo. Without `db`, the address goes straight to `/bbg_auth_provider/authorize`.
+
+<h3>
+  <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
+  <span style="vertical-align: middle;">Next.js App Router example</span>
+</h3>
+
+Two route handlers: `/api/auth/odoo` starts the login, `/api/auth/odoo/callback` finishes it. The example seals `keep` with [iron-session](https://github.com/vvo/iron-session)'s `sealData` / `unsealData`; that is one choice, any authenticated encryption works. `APP_SECRET` must be a random string of at least 32 characters.
+
+`getLogin()` makes the `OdooLogin` on first use rather than when the module loads, because `next build` imports route modules without the runtime environment variables. It keeps that one instance, so Odoo's keys stay cached between logins.
+
+```ts
+// lib/odoo-login.ts
+import { OdooLogin } from '@vvhybe/odoo-client';
+
+export function required(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Missing environment variable ${name}`);
+  return value;
+}
+
+export const COOKIE = 'odoo_login';
+export const COOKIE_TTL = 600; // seconds
+
+let login: OdooLogin | undefined;
+
+/** The app's one OdooLogin, made on first use. */
+export function getLogin(): OdooLogin {
+  login ??= new OdooLogin({
+    url: required('ODOO_URL'),
+    clientId: required('ODOO_CLIENT_ID'),
+    clientSecret: required('ODOO_CLIENT_SECRET'),
+    redirectUri: `${required('APP_PUBLIC_URL')}/api/auth/odoo/callback`,
+  });
+  return login;
+}
+
+const BASE = 'http://app.invalid'; // a fixed placeholder origin
+
+/**
+ * Only a path of this app ("/orders?x=1"), never another site and never the
+ * login page itself. Control characters are refused because URL parsing drops
+ * tabs and line breaks ("/\t/evil.test" would otherwise become another site).
+ * A path that resolves to "//…" is refused because parsing also resolves dot
+ * segments: "/..//evil.test" becomes "//evil.test", another site.
+ */
+export function safePath(next: string | null): string {
+  if (!next || !next.startsWith('/') || /[\u0000-\u001f\u007f\\]/.test(next)) {
+    return '/';
+  }
+  try {
+    const url = new URL(next, BASE);
+    if (
+      url.origin !== BASE ||
+      url.pathname.startsWith('//') ||
+      url.pathname === '/login' ||
+      url.pathname.startsWith('/login/')
+    ) {
+      return '/';
+    }
+    return url.pathname + url.search + url.hash;
+  } catch {
+    return '/';
+  }
+}
+```
+
+```ts
+// app/api/auth/odoo/route.ts
+import { cookies } from 'next/headers';
+import { NextResponse } from 'next/server';
+import { sealData } from 'iron-session';
+import { COOKIE, COOKIE_TTL, getLogin, required, safePath } from '@/lib/odoo-login';
+
+export async function GET(request: Request) {
+  const next = safePath(new URL(request.url).searchParams.get('next'));
+  const { url, keep } = await getLogin().start();
+
+  const sealed = await sealData(
+    { keep, next },
+    { password: required('APP_SECRET'), ttl: COOKIE_TTL },
+  );
+  (await cookies()).set(COOKIE, sealed, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax', // sent back on Odoo's redirect
+    path: '/api/auth/odoo',
+    maxAge: COOKIE_TTL,
+  });
+  return NextResponse.redirect(url);
+}
+```
+
+```ts
+// app/api/auth/odoo/callback/route.ts
+import { cookies } from 'next/headers';
+import { NextResponse } from 'next/server';
+import { unsealData } from 'iron-session';
+import {
+  OdooLoginError,
+  OdooNetworkError,
+  OdooTimeoutError,
+} from '@vvhybe/odoo-client';
+import type { OdooLoginKeep } from '@vvhybe/odoo-client';
+import { COOKIE, COOKIE_TTL, getLogin, required, safePath } from '@/lib/odoo-login';
+
+function failure(reason: string): NextResponse {
+  const target = new URL('/login', required('APP_PUBLIC_URL'));
+  target.searchParams.set('error', reason);
+  return NextResponse.redirect(target);
+}
+
+export async function GET(request: Request) {
+  const jar = await cookies();
+  const sealed = jar.get(COOKIE)?.value;
+  jar.delete({ name: COOKIE, path: '/api/auth/odoo' }); // single use
+  if (!sealed) return failure('state_mismatch');
+
+  // unsealData does not throw for a tampered, expired or wrongly keyed seal:
+  // it returns {}.
+  const stored = await unsealData<{ keep?: OdooLoginKeep; next?: string }>(
+    sealed,
+    { password: required('APP_SECRET'), ttl: COOKIE_TTL },
+  );
+  if (!stored.keep) return failure('state_mismatch');
+
+  const query = new URL(request.url).searchParams;
+  try {
+    const { claims, session } = await getLogin().finish({
+      code: query.get('code'),
+      state: query.get('state'),
+      error: query.get('error'),
+      expected: stored.keep,
+    });
+
+    // Open your own session here: claims.sub is the stable user id, and
+    // session?.sessionId is the Odoo session if you need to call Odoo later.
+    void claims;
+    void session;
+
+    return NextResponse.redirect(
+      new URL(safePath(stored.next ?? null), required('APP_PUBLIC_URL')),
+    );
+  } catch (error) {
+    if (error instanceof OdooLoginError) return failure(error.reason);
+    if (error instanceof OdooNetworkError || error instanceof OdooTimeoutError) {
+      return failure('unreachable');
+    }
+    throw error;
+  }
+}
+```
+
+`/login` reads the `error` parameter and shows a message for it. Do not put the Odoo session id in a URL or in a cookie that scripts can read: store it server-side, or in a sealed httpOnly cookie, and rebuild the client later with `new OdooConnect({ ..., session })` (see "Starting from an existing session").
+
+<h3>
+  <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
+  <span style="vertical-align: middle;">Starting from an existing session</span>
+</h3>
+
+An `OdooConnect` can start already logged in, without calling `authenticate()`. Give it the `session` (with its `sessionId`) that you stored after the login. `odoo.getSessionId()` returns the session id the client holds, so you can store it.
+
+```ts
+const odoo = new OdooConnect({
+  url: required('ODOO_URL'), // the helper from the first example
+  db: session.db,
+  session, // { uid, db, username, sessionId }
+});
+```
+
+A session is an HTTP cookie, so this works over JSON-RPC only. `OdooConnect` throws an `OdooConfigError` if `session` has no `sessionId`, or if `protocol` is `'xmlrpc'`.
 
 <h2>
   <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
