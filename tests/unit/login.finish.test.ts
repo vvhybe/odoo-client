@@ -206,6 +206,8 @@ describe("OdooLogin.finish", () => {
     const init = token[1] as unknown as RequestInit;
     const headers = init.headers as Record<string, string>;
     expect(init.method).toBe("POST");
+    // It carries the secret and the code: never sent on to another address.
+    expect(init.redirect).toBe("error");
     expect(headers["Authorization"]).toBe(`Basic ${btoa("cid:secret")}`);
     const form = new URLSearchParams(init.body as string);
     expect(Object.fromEntries(form)).toEqual({
@@ -260,6 +262,28 @@ describe("OdooLogin.finish", () => {
     expect((init.headers as Record<string, string>)["Cookie"]).toBe(
       "session_id=multi-1",
     );
+  });
+
+  it("cancels the unread body of /web/login, even if cancelling fails", async () => {
+    for (const cancel of [
+      vi.fn(async () => {}),
+      vi.fn(async () => {
+        throw new TypeError("already locked");
+      }),
+    ]) {
+      const fetchMock = await mockOdoo();
+      fetchMock.mockImplementationOnce(
+        async () =>
+          ({
+            ok: false,
+            status: 303,
+            headers: { get: () => "session_id=anon-1; Path=/" },
+            body: { cancel },
+          }) as unknown as Response,
+      );
+      await expect(finish()).resolves.toBeDefined();
+      expect(cancel).toHaveBeenCalledOnce();
+    }
   });
 
   it("applies the timeout to the calls it makes", async () => {

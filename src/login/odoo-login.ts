@@ -333,6 +333,12 @@ export class OdooLogin {
       { method: "GET", redirect: "manual" },
       timeout,
     );
+    // Only the cookie counts: drop the body so the socket is freed.
+    try {
+      await response.body?.cancel();
+    } catch {
+      // Nothing to free.
+    }
     return readSessionCookie(response.headers);
   }
 
@@ -348,6 +354,8 @@ export class OdooLogin {
       `${url}${TOKEN_PATH}`,
       {
         method: "POST",
+        // It carries the secret and the code: never send them on elsewhere.
+        redirect: "error",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
           Authorization: `Basic ${btoa(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`)}`,
