@@ -10,12 +10,7 @@
 import { createOdooFaultError } from "../errors/odoo.errors.js";
 
 export type XmlRpcValue =
-  | string
-  | number
-  | boolean
-  | null
-  | XmlRpcValue[]
-  | XmlRpcStruct;
+  string | number | boolean | null | XmlRpcValue[] | XmlRpcStruct;
 
 export type XmlRpcStruct = { [key: string]: XmlRpcValue };
 

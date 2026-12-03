@@ -1,7 +1,6 @@
 import { JsonRpcClient } from "../clients/jsonrpc.client.js";
 import { XmlRpcClient } from "../clients/xmlrpc.client.js";
 
-import type { AuthService } from "./auth.service.js";
 import type {
   OdooConfig,
   OdooDomain,
@@ -16,6 +15,7 @@ import type {
 } from "../types/index.js";
 import type { SearchReadResult } from "../types/rpc.types.js";
 import type { XmlRpcValue } from "../utils/xmlrpc.serialiser.js";
+import type { AuthService } from "./auth.service.js";
 
 export class OrmService {
   private readonly defaultContext: OdooContext;
