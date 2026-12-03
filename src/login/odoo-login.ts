@@ -78,6 +78,21 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+function isFilledString(value: unknown): value is string {
+  return typeof value === "string" && value !== "";
+}
+
+/** Whether `value` is a `keep` from `start()`: three non-empty strings. */
+function isKeep(value: unknown): value is OdooLoginKeep {
+  const keep = asRecord(value);
+  return (
+    keep !== null &&
+    isFilledString(keep["state"]) &&
+    isFilledString(keep["nonce"]) &&
+    isFilledString(keep["codeVerifier"])
+  );
+}
+
 /**
  * Log a user in through Odoo with OpenID Connect and PKCE.
  * `start` builds the address to send the browser to; `finish` checks what
@@ -130,8 +145,10 @@ export class OdooLogin {
   }
 
   /**
-   * Handle the callback: check `state`, swap the code, check the ID token.
-   * Throws `OdooLoginError` for every refusal.
+   * Handle the callback: check `expected` and `state` first, then Odoo's
+   * `error`; swap the code; check the ID token.
+   * Throws `OdooLoginError` for every refusal, and `OdooNetworkError` or
+   * `OdooTimeoutError` when Odoo cannot be reached.
    */
   async finish(input: {
     code: string | null;
@@ -140,14 +157,23 @@ export class OdooLogin {
     expected: OdooLoginKeep;
   }): Promise<OdooLoginResult> {
     const { expected } = input;
+    if (!isKeep(expected)) {
+      // For example a seal that failed to open: iron-session gives `{}`.
+      throw new OdooLoginError(
+        "state_mismatch",
+        "The values kept from start() are missing",
+      );
+    }
+    // The state before the error: a forged `?error=` link must not read as
+    // Odoo's answer.
+    if (!input.state || input.state !== expected.state) {
+      throw new OdooLoginError("state_mismatch", "The state does not match");
+    }
     if (input.error === "access_denied") {
       throw new OdooLoginError("access_denied", "The user was not let in");
     }
     if (input.error) {
       throw new OdooLoginError("odoo_error", `Odoo answered: ${input.error}`);
-    }
-    if (!input.state || input.state !== expected.state) {
-      throw new OdooLoginError("state_mismatch", "The state does not match");
     }
     if (!input.code) {
       throw new OdooLoginError("odoo_error", "Odoo sent no code");

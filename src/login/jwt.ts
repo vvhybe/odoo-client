@@ -53,12 +53,17 @@ function decodeJson(part: string, what: string): Record<string, unknown> {
 
 /**
  * Checks an RS256 ID token: signature, `iss`, `aud`, `exp` and `nonce`.
- * Throws `OdooLoginError("invalid_id_token")` on any failure.
+ * Throws `OdooLoginError("invalid_id_token")` on any failure, and when
+ * `options.nonce` is not a non-empty string.
  */
 export async function verifyIdToken(
   token: string,
   options: VerifyIdTokenOptions,
 ): Promise<OdooLoginClaims> {
+  // Without it, a token without `nonce` would match an undefined one.
+  if (typeof options.nonce !== "string" || options.nonce === "") {
+    return refuse("No nonce to check the ID token against");
+  }
   const parts = typeof token === "string" ? token.split(".") : [];
   if (parts.length !== 3 || parts.some((part) => part === "")) {
     return refuse("ID token is not a JWT");

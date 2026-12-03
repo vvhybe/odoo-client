@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { OdooLoginError } from "../../src/errors/odoo.errors.js";
 import { base64UrlDecode, base64UrlEncode } from "../../src/login/encoding.js";
+import { verifyIdToken } from "../../src/login/jwt.js";
 import { OdooLogin } from "../../src/login/odoo-login.js";
 
 import type { OdooLoginKeep } from "../../src/login/odoo-login.js";
@@ -280,6 +281,38 @@ describe("OdooLogin.finish", () => {
       expect(await reason(finish({ state: null }))).toBe("state_mismatch");
     });
 
+    it("kept values that are missing or incomplete, before any call", async () => {
+      const fetchMock = await mockOdoo();
+      for (const expected of [
+        undefined, // what iron-session's unsealData gives for a bad seal
+        null,
+        "x",
+        {},
+        { state: keep.state, codeVerifier: keep.codeVerifier },
+        { ...keep, nonce: "" },
+        { ...keep, codeVerifier: 1 },
+        { ...keep, state: "" },
+      ]) {
+        const outcome = finish({
+          expected: expected as unknown as OdooLoginKeep,
+        });
+        expect(await reason(outcome)).toBe("state_mismatch");
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("a forged error link as a state mismatch: the state comes first", async () => {
+      const fetchMock = await mockOdoo();
+      for (const state of ["forged", null]) {
+        for (const error of ["access_denied", "server_error"]) {
+          expect(await reason(finish({ code: null, state, error }))).toBe(
+            "state_mismatch",
+          );
+        }
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it("Odoo's error parameter", async () => {
       await mockOdoo();
       expect(await reason(finish({ code: null, error: "access_denied" }))).toBe(
@@ -455,5 +488,28 @@ describe("OdooLogin.finish", () => {
     expect(result.session).toBeNull();
     expect(result.odoo).toBeNull();
     expect(result.claims.sub).toBe("131");
+  });
+});
+
+describe("verifyIdToken", () => {
+  const verify = async (token: string, nonce: unknown) =>
+    verifyIdToken(token, {
+      key: async () => jwk,
+      issuer: URL_,
+      audience: "cid",
+      nonce: nonce as string,
+    });
+
+  it("refuses to run without a nonce to check against", async () => {
+    const withoutNonce = await sign({ nonce: undefined });
+    for (const nonce of [undefined, null, "", 1]) {
+      expect(await reason(verify(withoutNonce, nonce))).toBe(
+        "invalid_id_token",
+      );
+    }
+    await expect(verify(withoutNonce, "nonce-1")).rejects.toThrow(/nonce/);
+    await expect(verify(await sign({}), keep.nonce)).resolves.toMatchObject({
+      sub: "131",
+    });
   });
 });
