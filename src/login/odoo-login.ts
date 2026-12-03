@@ -354,6 +354,11 @@ export class OdooLogin {
     return body;
   }
 
+  /**
+   * Fetches Odoo's public keys. An answer that is not a key list is an
+   * outage, not a forgery: it is `odoo_error`. A list without the token's
+   * `kid` stays the ID token's fault (`invalid_id_token`).
+   */
   private async fetchKeys(
     url: string,
     timeout: number,
@@ -365,7 +370,12 @@ export class OdooLogin {
       timeout,
     );
     const keys = asRecord(await readJson(response))?.["keys"];
-    if (!response.ok || !Array.isArray(keys)) return;
+    if (!response.ok || !Array.isArray(keys)) {
+      throw new OdooLoginError(
+        "odoo_error",
+        `Odoo's signing keys could not be fetched (${response.status})`,
+      );
+    }
     for (const entry of keys) {
       const key = asRecord(entry);
       if (key && typeof key["kid"] === "string") {

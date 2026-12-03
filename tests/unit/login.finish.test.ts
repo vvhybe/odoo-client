@@ -112,7 +112,9 @@ interface Setup {
   idToken?: string;
   tokenStatus?: number;
   tokenBody?: Record<string, unknown>;
+  /** The key list; `undefined` answers a body that is not JSON. */
   jwks?: unknown;
+  jwksStatus?: number;
   session?: unknown;
   loginCookie?: string | null;
 }
@@ -142,7 +144,10 @@ async function mockOdoo(setup: Setup = {}) {
       return reply(setup.tokenStatus ?? 200, tokenBody);
     }
     if (url === `${URL_}/bbg_auth_provider/jwks`) {
-      return reply(200, setup.jwks ?? { keys: [jwk] });
+      return reply(
+        setup.jwksStatus ?? 200,
+        "jwks" in setup ? setup.jwks : { keys: [jwk] },
+      );
     }
     throw new Error(`unexpected ${url}`);
   });
@@ -437,10 +442,26 @@ describe("OdooLogin.finish", () => {
       expect(await reason(finish())).toBe("invalid_id_token");
     });
 
-    it("a malformed key list", async () => {
-      for (const jwks of [{}, { keys: "x" }, { keys: [null, 1, {}] }, "x"]) {
+    it("a key list Odoo could not give, as odoo_error: not a forgery", async () => {
+      for (const jwks of [{}, { keys: "x" }, "x", [], null, undefined]) {
         await mockOdoo({ jwks });
+        await expect(finish()).rejects.toThrow(/keys could not be fetched/);
+        expect(await reason(finish())).toBe("odoo_error");
+      }
+      for (const jwksStatus of [500, 404]) {
+        await mockOdoo({ jwksStatus });
+        await expect(finish()).rejects.toThrow(/keys could not be fetched/);
+        expect(await reason(finish())).toBe("odoo_error");
+      }
+    });
+
+    it("a key list without the token's key, as invalid_id_token", async () => {
+      for (const keys of [[], [null, 1, {}], [{ ...jwk, kid: "other" }]]) {
+        const fetchMock = await mockOdoo({ jwks: { keys } });
         expect(await reason(finish())).toBe("invalid_id_token");
+        expect(
+          fetchMock.mock.calls.filter(([u]) => u.endsWith("/jwks")),
+        ).toHaveLength(1);
       }
     });
 
