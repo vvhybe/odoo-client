@@ -15,7 +15,9 @@ export class AuthService {
     private readonly config: OdooConfig,
     private readonly jsonRpc: JsonRpcClient,
     private readonly xmlRpc: XmlRpcClient,
-  ) {}
+  ) {
+    if (config.session) this.startFromSession(config.session);
+  }
 
   // ─── Public ───────────────────────────────────────────────────────────────
 
@@ -60,6 +62,19 @@ export class AuthService {
   }
 
   // ─── Private ──────────────────────────────────────────────────────────────
+
+  private startFromSession(session: OdooSession): void {
+    if (this.config.protocol === "xmlrpc") {
+      throw new OdooConfigError(
+        "config.session cannot be used with protocol 'xmlrpc': a session is a cookie and only works over JSON-RPC",
+      );
+    }
+    if (!session.sessionId) {
+      throw new OdooConfigError("config.session.sessionId is required");
+    }
+    this.session = session;
+    this.jsonRpc.setSessionCookies(`session_id=${session.sessionId}`);
+  }
 
   private async authenticateJsonRpc(): Promise<OdooSession> {
     const result =

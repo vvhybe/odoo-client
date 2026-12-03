@@ -16,6 +16,12 @@ export interface OdooConfig {
   password?: string;
   /** API Key — alternative to username/password (Odoo 14+) */
   apiKey?: string;
+  /**
+   * Start from an existing session (with its `sessionId`) instead of calling
+   * `authenticate()`. A session is an HTTP cookie, so it only works over
+   * JSON-RPC: it cannot be combined with `protocol: 'xmlrpc'`.
+   */
+  session?: OdooSession;
   /** Default protocol. Defaults to 'jsonrpc' */
   protocol?: OdooProtocol;
   /** Request timeout in milliseconds. Defaults to 30000 */

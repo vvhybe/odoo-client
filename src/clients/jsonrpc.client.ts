@@ -157,6 +157,15 @@ export class JsonRpcClient {
     this.sessionCookies = cookies;
   }
 
+  /** The `session_id` cookie value this client holds, or null. */
+  getSessionId(): string | null {
+    for (const cookie of this.sessionCookies.split(";")) {
+      const [name, ...value] = cookie.trim().split("=");
+      if (name === "session_id") return value.join("=") || null;
+    }
+    return null;
+  }
+
   clearSession(): void {
     this.sessionCookies = "";
   }
