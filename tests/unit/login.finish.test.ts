@@ -323,6 +323,27 @@ describe("OdooLogin.finish", () => {
       );
     });
 
+    it("Odoo's error, showing only RFC 6749 characters, 64 at most", async () => {
+      await mockOdoo();
+      const message = async (error: string) => {
+        const refusal = (await finish({ code: null, error }).catch(
+          (caught: unknown) => caught,
+        )) as OdooLoginError;
+        expect(refusal).toBeInstanceOf(OdooLoginError);
+        expect(refusal.reason).toBe("odoo_error");
+        return refusal.message;
+      };
+
+      expect(await message("x\nFAKE LOG LINE: admin logged in")).toBe(
+        "Odoo answered: xFAKE LOG LINE: admin logged in",
+      );
+      expect(await message("e".repeat(500))).toBe(
+        `Odoo answered: ${"e".repeat(64)}`,
+      );
+      expect(await message('a"b\\cé\r\t\u007f~')).toBe("Odoo answered: abc~");
+      expect(await message("\né")).toBe("Odoo answered with an error");
+    });
+
     it("a missing code", async () => {
       const fetchMock = await mockOdoo();
       expect(await reason(finish({ code: null }))).toBe("odoo_error");

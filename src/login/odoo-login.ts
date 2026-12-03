@@ -78,6 +78,20 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+/** Longest part of the `error` parameter put in a message. */
+const ERROR_SHOWN_MAX = 64;
+
+/**
+ * The `error` parameter as it may go in a message: anyone can set it, so
+ * only the characters RFC 6749 allows in an error code (%x20-21 / %x23-5B /
+ * %x5D-7E) are kept, which also keeps line breaks out of logs.
+ */
+function showableError(error: string): string {
+  return error
+    .replace(/[^\x20\x21\x23-\x5b\x5d-\x7e]/g, "")
+    .slice(0, ERROR_SHOWN_MAX);
+}
+
 function isFilledString(value: unknown): value is string {
   return typeof value === "string" && value !== "";
 }
@@ -173,7 +187,11 @@ export class OdooLogin {
       throw new OdooLoginError("access_denied", "The user was not let in");
     }
     if (input.error) {
-      throw new OdooLoginError("odoo_error", `Odoo answered: ${input.error}`);
+      const shown = showableError(input.error);
+      throw new OdooLoginError(
+        "odoo_error",
+        shown ? `Odoo answered: ${shown}` : "Odoo answered with an error",
+      );
     }
     if (!input.code) {
       throw new OdooLoginError("odoo_error", "Odoo sent no code");
