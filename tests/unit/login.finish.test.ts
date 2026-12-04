@@ -270,6 +270,9 @@ describe("OdooLogin.finish", () => {
       vi.fn(async () => {
         throw new TypeError("already locked");
       }),
+      vi.fn(() => {
+        throw new TypeError("not a stream");
+      }),
     ]) {
       const fetchMock = await mockOdoo();
       fetchMock.mockImplementationOnce(
@@ -283,6 +286,47 @@ describe("OdooLogin.finish", () => {
       );
       await expect(finish()).resolves.toBeDefined();
       expect(cancel).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("does not wait on the body of /web/login: a tee branch whose twin nobody reads", async () => {
+    // Next.js's fetch tees GET answers and keeps one branch nobody reads, and
+    // cancelling one branch of a tee only settles once the other is read or
+    // cancelled: awaiting it waited for the socket's body timeout (minutes),
+    // and by then Odoo's code had expired.
+    const fetchMock = await mockOdoo();
+    const [branch, twin] = new ReadableStream<Uint8Array>({
+      start: (controller) =>
+        controller.enqueue(new TextEncoder().encode("<html>")),
+    }).tee();
+    fetchMock.mockImplementationOnce(
+      async () =>
+        ({
+          ok: true,
+          status: 200,
+          headers: { get: () => "session_id=anon-1; Path=/" },
+          body: branch,
+        }) as unknown as Response,
+    );
+
+    const outcome = await Promise.race([
+      finish(),
+      new Promise((resolve) => setTimeout(() => resolve("waiting"), 1000)),
+    ]);
+    expect(outcome).not.toBe("waiting");
+    expect(fetchMock.mock.calls.map(([u]) => u)).toContain(
+      `${URL_}/bbg_auth_provider/token`,
+    );
+    expect(twin.locked).toBe(false);
+  });
+
+  it("asks for no cache and passes an abort signal on every call", async () => {
+    const fetchMock = await mockOdoo();
+    await finish();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(init?.cache).toBe("no-store");
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
     }
   });
 

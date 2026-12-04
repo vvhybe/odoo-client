@@ -97,22 +97,78 @@ export async function withTimeout<T>(
 }
 
 /**
+ * A signal that aborts when any of `signals` does: `AbortSignal.any` where
+ * the runtime has it (Node 18.17 and 20.3 on), else the same by hand.
+ */
+function anySignal(signals: AbortSignal[]): AbortSignal {
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any(signals);
+  }
+  const controller = new AbortController();
+  for (const signal of signals) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      break;
+    }
+    signal.addEventListener("abort", () => controller.abort(signal.reason), {
+      once: true,
+      signal: controller.signal,
+    });
+  }
+  return controller.signal;
+}
+
+/**
  * Wraps fetch calls to convert network errors into OdooNetworkError.
+ *
+ * Calls ask for `cache: "no-store"` unless `options` names a cache mode:
+ * they carry a user's Odoo session, so their answers must never land in a
+ * framework's shared fetch cache (Next.js's Data Cache persists to disk).
+ *
+ * The timeout covers reaching the answer's headers, not reading its body.
+ * When it fires, the request is aborted rather than only given up on, so a
+ * late answer is never left unread. Every call carries an abort signal (the
+ * caller's one too, when given), which also keeps Next.js's fetch from
+ * de-duplicating it: that de-duplication tees GET answers.
  */
 export async function safeFetch(
   url: string,
   options: RequestInit,
   timeoutMs: number,
 ): Promise<Response> {
+  const controller = new AbortController();
+  const signal = options.signal
+    ? anySignal([options.signal, controller.signal])
+    : controller.signal;
   try {
-    return await withTimeout(fetch(url, options), timeoutMs);
+    return await withTimeout(
+      fetch(url, { cache: "no-store", ...options, signal }),
+      timeoutMs,
+    );
   } catch (error) {
-    if (error instanceof OdooTimeoutError) throw error;
+    if (error instanceof OdooTimeoutError) {
+      controller.abort(error);
+      throw error;
+    }
     const cause = error instanceof Error ? error : undefined;
     throw new OdooNetworkError(
       `Network request failed: ${hideUrlCredentials(cause?.message ?? String(error))}`,
       cause,
     );
+  }
+}
+
+/**
+ * Lets go of the body of an answer that will not be read, without waiting.
+ * Never await the cancel: when the body is one branch of a tee (Next.js keeps
+ * the other for its fetch de-duplication), cancelling settles only once the
+ * other branch is read or cancelled too, which may be minutes away.
+ */
+export function discardBody(response: Response): void {
+  try {
+    response.body?.cancel().catch(() => {});
+  } catch {
+    // Not a stream: nothing to free.
   }
 }
 

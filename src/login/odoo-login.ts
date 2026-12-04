@@ -1,6 +1,6 @@
 import { OdooConfigError, OdooLoginError } from "../errors/odoo.errors.js";
 import { OdooConnect } from "../index.js";
-import { safeFetch } from "../utils/retry.js";
+import { discardBody, safeFetch } from "../utils/retry.js";
 import { codeChallenge, randomToken } from "./encoding.js";
 import { verifyIdToken } from "./jwt.js";
 
@@ -12,6 +12,12 @@ const AUTHORIZE_PATH = "/bbg_auth_provider/authorize";
 const TOKEN_PATH = "/bbg_auth_provider/token";
 const JWKS_PATH = "/bbg_auth_provider/jwks";
 const DEFAULT_TIMEOUT = 30_000;
+/**
+ * The login's answers belong to one login: a framework's fetch cache
+ * (Next.js) must never keep them, or one user's `/web/login` session cookie
+ * could go to another.
+ */
+const NO_STORE: RequestCache = "no-store";
 
 /** An Odoo address without its trailing slash(es). */
 function trimUrl(url: string): string {
@@ -330,15 +336,11 @@ export class OdooLogin {
     if (!this.config.db) return null;
     const response = await safeFetch(
       `${url}/web/login?${new URLSearchParams({ db: this.config.db }).toString()}`,
-      { method: "GET", redirect: "manual" },
+      { method: "GET", redirect: "manual", cache: NO_STORE },
       timeout,
     );
-    // Only the cookie counts: drop the body so the socket is freed.
-    try {
-      await response.body?.cancel();
-    } catch {
-      // Nothing to free.
-    }
+    // Only the cookie counts: let the body go, without waiting on it.
+    discardBody(response);
     return readSessionCookie(response.headers);
   }
 
@@ -356,6 +358,7 @@ export class OdooLogin {
         method: "POST",
         // It carries the secret and the code: never send them on elsewhere.
         redirect: "error",
+        cache: NO_STORE,
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
           Authorization: `Basic ${btoa(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`)}`,
@@ -401,7 +404,7 @@ export class OdooLogin {
   ): Promise<void> {
     const response = await safeFetch(
       `${url}${JWKS_PATH}`,
-      { method: "GET", headers: cookie },
+      { method: "GET", headers: cookie, cache: NO_STORE },
       timeout,
     );
     const keys = asRecord(await readJson(response))?.["keys"];

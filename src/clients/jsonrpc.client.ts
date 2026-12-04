@@ -1,5 +1,6 @@
 import { createOdooError, OdooNetworkError } from "../errors/odoo.errors.js";
 import {
+  discardBody,
   isReadMethod,
   safeFetch,
   withRetry,
@@ -78,6 +79,7 @@ export class JsonRpcClient {
       );
 
       if (!response.ok) {
+        discardBody(response);
         throw new OdooNetworkError(
           `HTTP ${response.status} ${response.statusText} on ${url}`,
         );
