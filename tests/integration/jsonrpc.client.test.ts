@@ -130,11 +130,12 @@ describe("JsonRpcClient", () => {
       expect(cancel).toHaveBeenCalledOnce();
     });
 
-    it("asks for no cache, so a framework's fetch neither caches nor tees", async () => {
+    it("asks for no-store and passes an abort signal: its answers carry the user's session", async () => {
       const fetchMock = mockFetch({ jsonrpc: "2.0", id: 1, result: true });
       globalThis.fetch = fetchMock;
       await makeClient().call("/web/dataset/call_kw", {});
       const init = fetchMock.mock.calls[0]![1] as RequestInit;
+      expect(init.signal).toBeInstanceOf(AbortSignal);
       expect(init.cache).toBe("no-store");
     });
 

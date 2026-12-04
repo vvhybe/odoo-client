@@ -246,15 +246,48 @@ describe("safeFetch", () => {
     }
   });
 
-  it("asks for no cache, so a framework's fetch neither caches nor tees", async () => {
+  it("asks for no-store unless told otherwise, and passes a signal so Next.js's fetch does not tee", async () => {
     const original = globalThis.fetch;
     const fetchMock = vi.fn().mockResolvedValue(new Response("{}"));
     globalThis.fetch = fetchMock;
     try {
       await safeFetch("https://o/web", { method: "POST" }, 1000);
-      const init = fetchMock.mock.calls[0]![1] as RequestInit;
-      expect(init.cache).toBe("no-store");
-      expect(init.method).toBe("POST");
+      await safeFetch("https://o/web", { cache: "force-cache" }, 1000);
+      const [first, second] = fetchMock.mock.calls.map(
+        ([, init]) => init as RequestInit,
+      );
+      expect(first!.signal).toBeInstanceOf(AbortSignal);
+      expect(first!.method).toBe("POST");
+      expect(first!.cache).toBe("no-store");
+      expect(second!.cache).toBe("force-cache");
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it("keeps the caller's signal: aborting it aborts the request", async () => {
+    const original = globalThis.fetch;
+    const fetchMock = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_, reject) =>
+          init?.signal?.addEventListener("abort", () =>
+            reject(new Error("The operation was aborted")),
+          ),
+        ),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    try {
+      const caller = new AbortController();
+      const outcome = safeFetch(
+        "https://o/web",
+        { signal: caller.signal },
+        1000,
+      );
+      const signal = fetchMock.mock.calls[0]![1]!.signal!;
+      expect(signal.aborted).toBe(false);
+      caller.abort();
+      expect(signal.aborted).toBe(true);
+      await expect(outcome).rejects.toBeInstanceOf(OdooNetworkError);
     } finally {
       globalThis.fetch = original;
     }
@@ -268,12 +301,18 @@ describe("safeFetch", () => {
     );
     globalThis.fetch = fetchMock as unknown as typeof fetch;
     try {
-      const outcome = expect(
-        safeFetch("https://o/web", {}, 50),
-      ).rejects.toBeInstanceOf(OdooTimeoutError);
-      await vi.advanceTimersByTimeAsync(60);
-      await outcome;
-      expect(fetchMock.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+      const caller = new AbortController();
+      for (const options of [{}, { signal: caller.signal }]) {
+        fetchMock.mockClear();
+        const outcome = expect(
+          safeFetch("https://o/web", options, 50),
+        ).rejects.toBeInstanceOf(OdooTimeoutError);
+        await vi.advanceTimersByTimeAsync(60);
+        await outcome;
+        expect(fetchMock.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+      }
+      // The timeout aborts the request, not the caller's own signal.
+      expect(caller.signal.aborted).toBe(false);
     } finally {
       globalThis.fetch = original;
       vi.useRealTimers();

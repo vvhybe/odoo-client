@@ -99,11 +99,15 @@ export async function withTimeout<T>(
 /**
  * Wraps fetch calls to convert network errors into OdooNetworkError.
  *
- * Every call asks for `cache: "no-store"`: Odoo's answers belong to one
- * session, and a framework's fetch (Next.js) must neither cache nor tee them.
- * A timeout aborts the request rather than only giving up on it, so its
- * answer is never left unread; the signal also keeps Next.js's fetch from
- * de-duplicating, which tees GET answers.
+ * Calls ask for `cache: "no-store"` unless `options` names a cache mode:
+ * they carry a user's Odoo session, so their answers must never land in a
+ * framework's shared fetch cache (Next.js's Data Cache persists to disk).
+ *
+ * The timeout covers reaching the answer's headers, not reading its body.
+ * When it fires, the request is aborted rather than only given up on, so a
+ * late answer is never left unread. Every call carries an abort signal (the
+ * caller's one too, when given), which also keeps Next.js's fetch from
+ * de-duplicating it: that de-duplication tees GET answers.
  */
 export async function safeFetch(
   url: string,
@@ -111,9 +115,12 @@ export async function safeFetch(
   timeoutMs: number,
 ): Promise<Response> {
   const controller = new AbortController();
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, controller.signal])
+    : controller.signal;
   try {
     return await withTimeout(
-      fetch(url, { ...options, cache: "no-store", signal: controller.signal }),
+      fetch(url, { cache: "no-store", ...options, signal }),
       timeoutMs,
     );
   } catch (error) {
