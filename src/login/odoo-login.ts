@@ -1,6 +1,6 @@
 import { OdooConfigError, OdooLoginError } from "../errors/odoo.errors.js";
 import { OdooConnect } from "../index.js";
-import { safeFetch } from "../utils/retry.js";
+import { discardBody, safeFetch } from "../utils/retry.js";
 import { codeChallenge, randomToken } from "./encoding.js";
 import { verifyIdToken } from "./jwt.js";
 
@@ -333,12 +333,8 @@ export class OdooLogin {
       { method: "GET", redirect: "manual" },
       timeout,
     );
-    // Only the cookie counts: drop the body so the socket is freed.
-    try {
-      await response.body?.cancel();
-    } catch {
-      // Nothing to free.
-    }
+    // Only the cookie counts: let the body go, without waiting on it.
+    discardBody(response);
     return readSessionCookie(response.headers);
   }
 

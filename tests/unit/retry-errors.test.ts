@@ -245,4 +245,38 @@ describe("safeFetch", () => {
       globalThis.fetch = original;
     }
   });
+
+  it("asks for no cache, so a framework's fetch neither caches nor tees", async () => {
+    const original = globalThis.fetch;
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}"));
+    globalThis.fetch = fetchMock;
+    try {
+      await safeFetch("https://o/web", { method: "POST" }, 1000);
+      const init = fetchMock.mock.calls[0]![1] as RequestInit;
+      expect(init.cache).toBe("no-store");
+      expect(init.method).toBe("POST");
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it("aborts the request when it times out, so no answer is left unread", async () => {
+    vi.useFakeTimers();
+    const original = globalThis.fetch;
+    const fetchMock = vi.fn(
+      (_url: string, _init?: RequestInit) => new Promise<Response>(() => {}),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    try {
+      const outcome = expect(
+        safeFetch("https://o/web", {}, 50),
+      ).rejects.toBeInstanceOf(OdooTimeoutError);
+      await vi.advanceTimersByTimeAsync(60);
+      await outcome;
+      expect(fetchMock.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+    } finally {
+      globalThis.fetch = original;
+      vi.useRealTimers();
+    }
+  });
 });

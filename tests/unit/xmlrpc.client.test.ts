@@ -93,6 +93,22 @@ describe("XmlRpcClient", () => {
         "HTTP 500 Internal Server Error on https://test.odoo.com/test",
       );
     });
+
+    it("cancels the unread body of a non-ok answer without waiting on it", async () => {
+      // A cancel that never settles, as on a tee branch whose twin nobody reads.
+      const cancel = vi.fn(() => new Promise<void>(() => {}));
+      vi.mocked(safeFetch).mockResolvedValue({
+        ok: false,
+        status: 502,
+        statusText: "Bad Gateway",
+        body: { cancel },
+      } as unknown as Response);
+
+      await expect(client.call("/test", "method", [])).rejects.toThrow(
+        "HTTP 502",
+      );
+      expect(cancel).toHaveBeenCalledOnce();
+    });
   });
 
   describe("wrappers", () => {

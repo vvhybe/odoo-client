@@ -114,6 +114,30 @@ describe("JsonRpcClient", () => {
       ).rejects.toBeInstanceOf(OdooNetworkError);
     });
 
+    it("cancels the unread body of a non-ok answer without waiting on it", async () => {
+      // A cancel that never settles, as on a tee branch whose twin nobody reads.
+      const cancel = vi.fn(() => new Promise<void>(() => {}));
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 502,
+        statusText: "Bad Gateway",
+        headers: { get: () => null },
+        body: { cancel },
+      });
+      await expect(
+        makeClient().call("/web/dataset/call_kw", {}),
+      ).rejects.toBeInstanceOf(OdooNetworkError);
+      expect(cancel).toHaveBeenCalledOnce();
+    });
+
+    it("asks for no cache, so a framework's fetch neither caches nor tees", async () => {
+      const fetchMock = mockFetch({ jsonrpc: "2.0", id: 1, result: true });
+      globalThis.fetch = fetchMock;
+      await makeClient().call("/web/dataset/call_kw", {});
+      const init = fetchMock.mock.calls[0]![1] as RequestInit;
+      expect(init.cache).toBe("no-store");
+    });
+
     it("retries on network failure and resolves", async () => {
       let calls = 0;
       globalThis.fetch = vi.fn().mockImplementation(() => {
