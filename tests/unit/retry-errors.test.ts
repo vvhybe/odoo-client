@@ -293,6 +293,48 @@ describe("safeFetch", () => {
     }
   });
 
+  it("keeps the caller's signal on a Node without AbortSignal.any (before 18.17)", async () => {
+    const original = globalThis.fetch;
+    const any = AbortSignal.any;
+    // As fetch does: a signal already aborted rejects at once.
+    const fetchMock = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          if (init?.signal?.aborted) {
+            reject(new Error("The operation was aborted"));
+          }
+          init?.signal?.addEventListener("abort", () =>
+            reject(new Error("The operation was aborted")),
+          );
+        }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    (AbortSignal as { any?: unknown }).any = undefined;
+    try {
+      const caller = new AbortController();
+      const outcome = safeFetch(
+        "https://o/web",
+        { signal: caller.signal },
+        1000,
+      );
+      const signal = fetchMock.mock.calls[0]![1]!.signal!;
+      expect(signal.aborted).toBe(false);
+      caller.abort();
+      expect(signal.aborted).toBe(true);
+      await expect(outcome).rejects.toBeInstanceOf(OdooNetworkError);
+
+      // A signal already aborted aborts the request at once.
+      const done = new AbortController();
+      done.abort();
+      const late = safeFetch("https://o/web", { signal: done.signal }, 1000);
+      expect(fetchMock.mock.calls[1]![1]!.signal!.aborted).toBe(true);
+      await expect(late).rejects.toBeInstanceOf(OdooNetworkError);
+    } finally {
+      AbortSignal.any = any;
+      globalThis.fetch = original;
+    }
+  });
+
   it("aborts the request when it times out, so no answer is left unread", async () => {
     vi.useFakeTimers();
     const original = globalThis.fetch;

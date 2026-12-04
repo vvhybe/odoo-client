@@ -97,6 +97,28 @@ export async function withTimeout<T>(
 }
 
 /**
+ * A signal that aborts when any of `signals` does: `AbortSignal.any` where
+ * the runtime has it (Node 18.17 and 20.3 on), else the same by hand.
+ */
+function anySignal(signals: AbortSignal[]): AbortSignal {
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any(signals);
+  }
+  const controller = new AbortController();
+  for (const signal of signals) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      break;
+    }
+    signal.addEventListener("abort", () => controller.abort(signal.reason), {
+      once: true,
+      signal: controller.signal,
+    });
+  }
+  return controller.signal;
+}
+
+/**
  * Wraps fetch calls to convert network errors into OdooNetworkError.
  *
  * Calls ask for `cache: "no-store"` unless `options` names a cache mode:
@@ -116,7 +138,7 @@ export async function safeFetch(
 ): Promise<Response> {
   const controller = new AbortController();
   const signal = options.signal
-    ? AbortSignal.any([options.signal, controller.signal])
+    ? anySignal([options.signal, controller.signal])
     : controller.signal;
   try {
     return await withTimeout(
