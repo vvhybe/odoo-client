@@ -229,6 +229,14 @@ export {
   TYPEGEN_HEADER,
 } from "./typegen/generate.js";
 export { OdooLogin } from "./login/odoo-login.js";
+export { OdooFleet } from "./fleet/odoo-fleet.js";
+export type {
+  FleetPing,
+  FleetResult,
+  FleetSelection,
+  FleetTask,
+  OdooFleetOptions,
+} from "./fleet/odoo-fleet.js";
 export type {
   OdooLoginConfig,
   OdooLoginKeep,
