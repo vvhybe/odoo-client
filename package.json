@@ -1,16 +1,18 @@
 {
   "name": "@vvhybe/odoo-client",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "publishConfig": {
     "access": "public"
   },
-  "description": "Type-safe JSON-RPC and XML-RPC client for Odoo — works with Node.js, Next.js, and React",
+  "description": "Type-safe JSON-2, JSON-RPC and XML-RPC client for Odoo, with fleets of instances — works with Node.js, Next.js, and React",
   "author": "whybe <vvhybe@hotmail.com>",
   "license": "MIT",
   "keywords": [
     "odoo",
     "rpc",
     "api",
+    "json2",
+    "json-2",
     "jsonrpc",
     "xmlrpc",
     "openerp",
