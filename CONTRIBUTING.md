@@ -11,7 +11,7 @@ This section guides you through submitting a bug report for Odoo Client. Followi
 - **Check for existing issues**: Before you create a new issue, please check if the issue has already been reported.
 
 - **Provide details**: When reporting a bug, please include as much information as possible, including:
-  - Your Odoo version (14, 15, 16, 17, 18, 19).
+  - Your Odoo version (14, 15, 16, 17, 18, 19, 20).
   - Your Node.js version.
   - A clear and concise description of the bug.
   - Steps to reproduce the behavior.
