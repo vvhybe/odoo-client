@@ -103,6 +103,9 @@ export class XmlRpcClient {
   /**
    * Calls an ORM method on a model.
    * This is the XML-RPC equivalent of JSON-RPC's call_kw.
+   *
+   * @param options.retry retry on network failures and timeouts. Defaults to
+   *   whether `method` is one of the ORM's readers.
    */
   async executeKw<T extends XmlRpcValue = XmlRpcValue>(
     db: string,
@@ -112,12 +115,13 @@ export class XmlRpcClient {
     method: string,
     args: XmlRpcValue[],
     kwargs: Record<string, XmlRpcValue> = {},
+    options: { retry?: boolean } = {},
   ): Promise<T> {
     return this.call<T>(
       "/xmlrpc/2/object",
       "execute_kw",
       [db, uid, password, model, method, args, kwargs],
-      { retry: isReadMethod(method) },
+      { retry: options.retry ?? isReadMethod(method) },
     );
   }
 }

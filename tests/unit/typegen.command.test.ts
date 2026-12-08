@@ -172,7 +172,7 @@ describe("runTypegen", () => {
     expect(fake.connect).not.toHaveBeenCalled();
   });
 
-  it.each(["12", "20", "eighteen"])(
+  it.each(["12", "21", "eighteen"])(
     "refuses ODOO_VERSION %s",
     async (version) => {
       const code = await runTypegen(

@@ -11,6 +11,7 @@ import type {
   JsonRpcRequest,
   JsonRpcResponse,
   JsonRpcParams,
+  OdooServerVersion,
 } from "../types/index.js";
 
 let _idCounter = 1;
@@ -27,7 +28,7 @@ export class JsonRpcClient {
     baseUrl: string,
     timeout: number,
     retryOptions: RetryOptions,
-    version: number = 19,
+    version: number = 20,
   ) {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
     this.timeout = timeout;
@@ -123,12 +124,16 @@ export class JsonRpcClient {
    * Standard ORM calls via call_kw.
    * - Odoo ≤16: `/web/dataset/call_kw`
    * - Odoo 17+: `/web/dataset/call_kw/{model}/{method}`
+   *
+   * @param options.retry retry on network failures and timeouts. Defaults to
+   *   whether `method` is one of the ORM's readers.
    */
   async callKw<T>(
     model: string,
     method: string,
     args: unknown[],
     kwargs: Record<string, unknown> = {},
+    options: { retry?: boolean } = {},
   ): Promise<T> {
     const path =
       this.version >= 16
@@ -138,7 +143,7 @@ export class JsonRpcClient {
     return this.call<T>(
       path,
       { model, method, args, kwargs },
-      { retry: isReadMethod(method) },
+      { retry: options.retry ?? isReadMethod(method) },
     );
   }
 
@@ -148,6 +153,18 @@ export class JsonRpcClient {
    */
   async searchRead<T>(params: JsonRpcParams): Promise<T> {
     return this.call<T>("/web/dataset/search_read", params, { retry: true });
+  }
+
+  /** The server's version, from `/web/webclient/version_info`. */
+  async serverVersion(): Promise<OdooServerVersion> {
+    const info = await this.call<{
+      server_version: string;
+      server_version_info: (number | string)[];
+    }>("/web/webclient/version_info", {}, { retry: true });
+    return {
+      version: info.server_version,
+      versionInfo: info.server_version_info,
+    };
   }
 
   /** Generic path — for advanced / custom controller calls. Not retried. */

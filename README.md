@@ -15,20 +15,22 @@
   <a href="https://codecov.io/gh/vvhybe/odoo-client"><img src="https://img.shields.io/codecov/c/github/vvhybe/odoo-client?color=7F77DD&labelColor=0D1117" alt="coverage"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-yellow?labelColor=0D1117" alt="license"/></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D18-339933?labelColor=0D1117" alt="Node.js"/>
-  <img src="https://img.shields.io/badge/Odoo-14--19-714B67?labelColor=0D1117" alt="Odoo"/>
+  <img src="https://img.shields.io/badge/Odoo-14--20-714B67?labelColor=0D1117" alt="Odoo"/>
 </p>
 
-> Type-safe JSON-RPC and XML-RPC client for Odoo — works with Node.js, Next.js, React and any modern JS runtime.
+> Type-safe JSON-2, JSON-RPC and XML-RPC client for Odoo — works with Node.js, Next.js, React and any modern JS runtime.
 
 <h2>
   <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
   <span style="vertical-align: middle;">Features</span>
 </h2>
 
-- **Dual protocol** — JSON-RPC (`/web/dataset/call_kw`) and XML-RPC (`/xmlrpc/2/object`) in one package
+- **Three protocols** — JSON-2 (`/json/2/{model}/{method}`, Odoo 19+), JSON-RPC (`/web/dataset/call_kw`) and XML-RPC (`/xmlrpc/2/object`) in one package
+- **JSON-2** — the API Odoo 20 recommends: an API key per call, no session, errors as HTTP statuses
+- **Fleets** — `OdooFleet` calls many Odoo instances with bounded concurrency, and reports per instance instead of failing all
 - **Full TypeScript** — typed domains, field values, ORM options, and error classes
 - **Auth strategies** — session/password auth or API key (Odoo 14+)
-- **Retry & timeout** — reads are retried with exponential backoff on network failures and timeouts; errors returned by Odoo and calls that change data are never retried
+- **Retry & timeout** — reads are retried with exponential backoff on network failures and timeouts; errors returned by Odoo and calls that change data are never retried, unless you mark a method idempotent
 - **Async pagination** — `orm.paginate()` async generator for bulk record processing
 - **Zero dependencies** — uses native `fetch` (Node 18+, all browsers)
 - **Login with Odoo** — OpenID Connect with PKCE through `OdooLogin`, returning an Odoo session
@@ -50,13 +52,15 @@
 
 `OdooConnect` is the single entry point. It wires together three layers:
 
-**Services** sit in the middle and own all business logic — `AuthService` handles the three auth paths (session, XML-RPC password, API key), `OrmService` translates your method calls into the correct RPC payloads and handles version-specific API differences between Odoo 14 and 19.
+**Services** sit in the middle and own all business logic — `AuthService` handles the auth paths (session, XML-RPC password, API key, JSON-2 bearer key), `OrmService` translates your method calls into the correct RPC payloads and handles version-specific API differences between Odoo 14 and 20.
 
-**Clients** at the bottom do exactly one thing: fire an HTTP request and deserialise the response. `JsonRpcClient` owns the session cookie across calls in Node.js environments. `XmlRpcClient` includes a zero-dependency XML serialiser/deserialiser.
+**Clients** at the bottom do exactly one thing: fire an HTTP request and deserialise the response. `JsonRpcClient` owns the session cookie across calls in Node.js environments. `XmlRpcClient` includes a zero-dependency XML serialiser/deserialiser. `Json2Client` sends the API key with every call and holds no state.
 
 **Shared infra** (retry, typed errors) is used by both clients. Errors returned by Odoo are never retried — they surface immediately. Network failures and timeouts back off exponentially, for reads only: a call that may change data is sent once, so a lost response never applies it twice.
 
-The protocol is hot-swappable — set `protocol: 'xmlrpc'` and the same ORM API routes through XML-RPC. The service layer never knows the difference.
+The protocol is hot-swappable — set `protocol: 'xmlrpc'` or `protocol: 'json2'` and the same ORM API routes through that protocol. The service layer never knows the difference.
+
+`OdooFleet` sits above `OdooConnect`: it holds one connection per Odoo instance and queues calls under a global and a per-instance limit.
 
 <h2>
   <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
@@ -64,7 +68,7 @@ The protocol is hot-swappable — set `protocol: 'xmlrpc'` and the same ORM API 
 </h2>
 
 - Node.js ≥ 18 (for native `fetch` and `DOMParser`)
-- Odoo 14, 15, 16, 17, 18, 19
+- Odoo 14, 15, 16, 17, 18, 19, 20 (JSON-2 needs Odoo 19 or later)
 
 <h2>
   <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
@@ -128,16 +132,17 @@ await odoo.orm.unlink('res.partner', [id]);
 ```ts
 interface OdooConfig {
   url: string;           // Base URL — e.g. https://mycompany.odoo.com
-  db: string;            // Database name
-  username?: string;     // Required for password/apiKey auth
+  db: string;            // Database name (sent as X-Odoo-Database over JSON-2)
+  username?: string;     // Required for password/apiKey auth; not used by json2
   password?: string;     // Required for password auth
-  apiKey?: string;       // Alternative to password (Odoo 14+)
-  protocol?: 'jsonrpc' | 'xmlrpc';  // Default: 'jsonrpc'
+  apiKey?: string;       // Alternative to password (Odoo 14+); the only credential of json2
+  protocol?: 'jsonrpc' | 'xmlrpc' | 'json2';  // Default: 'jsonrpc'
   timeout?: number;      // ms. Default: 30000
   retries?: number;      // Retries of a read after a network failure or timeout. Default: 3
   retryDelay?: number;   // Base backoff ms. Default: 500
   context?: OdooContext; // Merged into every RPC call
   session?: OdooSession; // Start logged in with an existing session (JSON-RPC only; needs sessionId)
+  version?: OdooVersion; // 14–20. Default: 20. json2 needs 19 or later
 }
 ```
 
@@ -159,10 +164,12 @@ interface OdooConfig {
 | `odoo.getSession()` | Returns current `OdooSession` or `null` |
 | `odoo.getSessionId()` | Returns the session id the client holds (so an app can store it), or `null` |
 | `odoo.disconnect()` | Clears the session |
+| `odoo.serverVersion()` | The server's version (`{ version, versionInfo }`), without authentication |
 | `odoo.orm` | `OrmService` — see below |
 | `odoo.auth` | `AuthService` — low-level auth access |
 | `odoo.jsonRpc` | `JsonRpcClient` — direct RPC access |
 | `odoo.xmlRpc` | `XmlRpcClient` — direct RPC access |
+| `odoo.json2` | `Json2Client` — direct JSON-2 access |
 
 <h3>
   <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
@@ -225,8 +232,19 @@ orm.unlink(model, ids, context?): Promise<boolean>
 // Get field definitions
 orm.fieldsGet(model, attributes?, context?): Promise<OdooFieldsGet>
 
-// Call any model method
+// Call any model method, every argument by keyword (works over every protocol)
+orm.call<T>(model, method, kwargs?, { ids?, context?, idempotent? }?): Promise<T>
+
+// Call any model method with positional args (not over json2)
 orm.callMethod<T>(model, method, args?, kwargs?, context?): Promise<T>
+```
+
+```ts
+// A record method: the records go in `ids`
+await odoo.orm.call('sale.order', 'action_confirm', {}, { ids: [42] });
+
+// A method your module makes idempotent (an upsert): let the library retry it
+await odoo.orm.call('product.template', 'upsert_from_catalog', { rows }, { idempotent: true });
 ```
 
 <h3>
@@ -292,7 +310,7 @@ ODOO_URL=https://mycompany.odoo.com ODOO_DB=mydb ODOO_USERNAME=admin@example.com
   npx @vvhybe/odoo-client typegen res.partner sale.order --out src/odoo-types.ts
 ```
 
-- Credentials come only from `ODOO_URL`, `ODOO_DB`, `ODOO_USERNAME`, and `ODOO_PASSWORD` or `ODOO_API_KEY`. With an API key, the command uses XML-RPC. Set `ODOO_VERSION` (14–19) for servers older than 19.
+- Credentials come only from `ODOO_URL`, `ODOO_DB`, `ODOO_USERNAME`, and `ODOO_PASSWORD` or `ODOO_API_KEY`. With an API key, the command uses XML-RPC. Set `ODOO_VERSION` (14–20) for servers older than 20.
 - Without `--out`, the file is printed. `--out` creates missing folders.
 - Each model becomes one interface named in PascalCase (`sale.order` → `SaleOrder`), typed the way `searchRead` returns values: many2one `[number, string] | false`, x2many `number[]`, selection a union of its keys, text and date fields `string | false`. Each field keeps its label as a doc comment.
 - The output has no timestamp or server details, so regenerating gives clean diffs.
@@ -346,6 +364,58 @@ const odoo = await OdooConnect.connect({
 
 Generate API keys in Odoo under **Settings → Users → your user → API Keys**.
 
+With `protocol` `'jsonrpc'` or `'xmlrpc'`, an API key is checked through XML-RPC (`/xmlrpc/2/common`), which Odoo deprecated in 19. On Odoo 19 or later, use JSON-2 instead.
+
+<h3>
+  <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
+  <span style="vertical-align: middle;">JSON-2 (Odoo 19+)</span>
+</h3>
+
+Odoo 19 deprecated its external RPC endpoints (`/xmlrpc`, `/xmlrpc/2` and `/jsonrpc`) and scheduled their removal for **Odoo 22**; Odoo 20 recommends the JSON-2 API instead. Set `protocol: 'json2'` and give an API key: the ORM API stays the same.
+
+```ts
+const odoo = new OdooConnect({
+  url: 'https://mycompany.odoo.com',
+  db: 'mydb',                     // sent as X-Odoo-Database
+  apiKey: process.env.ODOO_API_KEY,
+  protocol: 'json2',
+  context: { lang: 'fr_FR' },     // see "Context" below
+});
+
+const session = await odoo.authenticate(); // optional: checks the key, returns { uid, db, username, partnerDisplayName }
+const products = await odoo.orm.searchRead('product.template', [['sale_ok', '=', true]], {
+  fields: ['name', 'list_price'],
+  limit: 50,
+});
+```
+
+**How it authenticates.** Every call is `POST {url}/json/2/{model}/{method}` with `Authorization: bearer <apiKey>` and `X-Odoo-Database: <db>`. There is no session and nothing to refresh: ORM calls work without `authenticate()`, and keep working after `disconnect()`. `authenticate()` only checks the key and learns who it acts as: `res.users.context_get` for the `uid`, then `res.users.read` for the login (both retried on network failures). A wrong key is answered 401 and thrown as `OdooAuthenticationError`. Calls are sent with `credentials: 'omit'`, so a browser's Odoo session cookie never rides along (Odoo refuses a session cookie and an `X-Odoo-Database` that disagree). `config.session` cannot be combined with `json2`.
+
+The key needs the `rpc` scope, which is what Odoo's **API Keys** dialog creates. Odoo 20 can also make read-only keys (they start with `ro_`): reads work, and a write fails in the database (HTTP 500, `psycopg2.errors.ReadOnlySqlTransaction`), thrown as `OdooAccessError`.
+
+**Keyword arguments only.** JSON-2 has no positional arguments: the records go in `ids`, everything else by name. The helpers translate:
+
+| Helper | JSON-2 body |
+| --- | --- |
+| `searchRead(model, domain, { fields, offset, limit, order })` | `{ domain, fields, offset, limit, order }` |
+| `search(model, domain, { offset, limit, order })` | `{ domain, offset, limit, order }` |
+| `searchCount(model, domain)` | `{ domain }` |
+| `read(model, ids, { fields })` | `{ ids, fields }` |
+| `nameSearch(model, name, domain, limit)` | `{ name, domain, limit }` |
+| `create(model, values)` / `createMany(model, list)` | `{ vals_list: [...] }` (returns the new ids) |
+| `write(model, ids, values)` | `{ ids, vals }` |
+| `unlink(model, ids)` | `{ ids }` |
+| `fieldsGet(model, attributes)` | `{ attributes }` |
+| `call(model, method, kwargs, { ids, context })` | `{ ids, ...kwargs, context }` |
+
+Options you leave out are not sent, so Odoo's own defaults apply: unlike over JSON-RPC (80), a `searchRead` without `limit` returns every match, as over XML-RPC. `callMethod` with positional `args` throws an `OdooConfigError` over JSON-2; use `orm.call`. `createMany` never falls back to one `create` per record. Methods that take no records (`@api.model`, such as `search_read` or `create`) refuse `ids` with a 422.
+
+**Context.** Odoo runs a JSON-2 call with the `context` sent with it and nothing else: not the user's language or time zone. Put `lang` (and `tz`, `allowed_company_ids`…) in `config.context` or in the call's context when it matters, for example before writing a translatable field.
+
+**Errors.** Odoo answers an error with an HTTP status and a JSON body: `{ name, message, arguments, context, debug, timestamp }`, where `name` is the exception class. The library maps it like a JSON-RPC error and keeps the status on the error as `error.status` (see the table under "Error handling"). An answer that is not Odoo's JSON, such as a proxy's 502 or the HTML 404 Odoo sends for an unknown database, becomes an `OdooNetworkError` (408, 429, 502, 503, 504: retried for reads) or an `OdooRpcError`.
+
+**Server version.** `odoo.serverVersion()` reads `GET /web/version` (no key needed): `{ version: '20.0', versionInfo: [20, 0, 0, 'final', 0, ''] }`.
+
 <h3>
   <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
   <span style="vertical-align: middle;">XML-RPC protocol</span>
@@ -394,20 +464,27 @@ try {
 }
 ```
 
-Odoo's exceptions map to these classes. JSON-RPC uses the exception class in `error.data.name`, and XML-RPC uses the fault code:
+Odoo's exceptions map to these classes. JSON-RPC and JSON-2 use the exception class in the error's `name`, and XML-RPC uses the fault code. Over JSON-2 the HTTP status is kept as `error.status`:
 
-| Odoo raises | JSON-RPC `data.name` | XML-RPC `faultCode` | Thrown as |
-| --- | --- | --- | --- |
-| Wrong login or API key | `odoo.exceptions.AccessDenied` | 3 | `OdooAuthenticationError` |
-| Expired session | `odoo.http.SessionExpiredException` (code 100) | — | `OdooSessionExpiredError`, a subclass of `OdooAuthenticationError` |
-| No access right | `odoo.exceptions.AccessError` | 4 | `OdooAccessError` |
-| Business rule or constraint | `odoo.exceptions.UserError`, `ValidationError` | 2 | `OdooValidationError` |
-| Deleted record | `odoo.exceptions.MissingError` | — | `OdooNotFoundError` |
-| Anything else | any other | 1 | `OdooRpcError` (`exceptionType`, `debug`) |
+| Odoo raises | JSON-RPC / JSON-2 `name` | JSON-2 status | XML-RPC `faultCode` | Thrown as |
+| --- | --- | --- | --- | --- |
+| Wrong login or API key | `odoo.exceptions.AccessDenied`, or `werkzeug.exceptions.Unauthorized` over JSON-2 | 403, 401 | 3 | `OdooAuthenticationError` |
+| Expired session | `odoo.http.SessionExpiredException` (code 100) | — | — | `OdooSessionExpiredError`, a subclass of `OdooAuthenticationError` |
+| No access right | `odoo.exceptions.AccessError` (JSON-2 also: a write with a read-only key, `psycopg2.errors.ReadOnlySqlTransaction`) | 403 (500) | 4 | `OdooAccessError` |
+| Business rule or constraint | `odoo.exceptions.UserError`, `ValidationError`, `RedirectWarning` | 422 (`RedirectWarning`: 500) | 2 | `OdooValidationError` |
+| Deleted record | `odoo.exceptions.MissingError` | 404 | — | `OdooNotFoundError` |
+| Unknown model or method, bad arguments | `werkzeug.exceptions.NotFound`, `UnprocessableEntity` | 404, 422 | 1 | `OdooRpcError` |
+| Anything else | any other (e.g. `builtins.ValueError` for an unknown field) | 500 | 1 | `OdooRpcError` (`exceptionType`, `debug`) |
 
 None of these is retried: Odoo already answered, and sending the call again gives the same answer.
 
-**Retries.** Only network failures and timeouts are retried, and only for calls that read: `search_read`, `read`, `search`, `search_count`, `name_search`, `fields_get`, the `web_*` readers, `read_group` and authentication. `create`, `write`, `unlink`, custom methods (`callMethod`) and custom paths (`callPath`) are sent once. If the response to one of them is lost, Odoo may already have applied it, so read the data again before you retry.
+**Retries.** Only network failures and timeouts are retried, and only for calls that read: `search_read`, `read`, `search`, `search_count`, `name_search`, `fields_get`, the `web_*` readers, `read_group` and authentication. `create`, `write`, `unlink`, custom methods (`call`, `callMethod`) and custom paths (`callPath`) are sent once. If the response to one of them is lost, Odoo may already have applied it, so read the data again before you retry.
+
+When your own server method is safe to send twice (an idempotent upsert, for example one keyed on an external reference), say so and the library retries it like a read, over every protocol:
+
+```ts
+await odoo.orm.call('product.template', 'upsert_from_catalog', { rows }, { idempotent: true });
+```
 
 <h3>
   <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
@@ -483,6 +560,59 @@ await odoo.orm.write('sale.order', [orderId], {
   ] satisfies OdooCommand[],
 });
 ```
+
+<h2>
+  <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
+  <span style="vertical-align: middle;">Many instances: <code>OdooFleet</code></span>
+</h2>
+
+`OdooFleet` holds one `OdooConnect` per Odoo instance, by name, and runs your calls under two limits: `concurrency` calls at once across the fleet (default 6) and `perInstance` calls at once on one instance (default 1). It is plain TypeScript, with no dependency.
+
+```ts
+import { OdooFleet } from '@vvhybe/odoo-client';
+
+const fleet = new OdooFleet({
+  concurrency: 6,
+  perInstance: 1,
+  defaults: { protocol: 'json2', timeout: 15_000 }, // shared by every instance
+});
+
+fleet.add('casablanca', { url: 'https://casa.example.com', db: 'casa', apiKey: keys.casa });
+fleet.add('rabat', { url: 'https://rabat.example.com', db: 'rabat', apiKey: keys.rabat });
+
+// One instance
+const count = await fleet.run('rabat', (odoo) => odoo.orm.searchCount('product.template'));
+
+// Every instance (or { names: [...] }): never rejects, one result per instance
+const results = await fleet.map((odoo, name) =>
+  odoo.orm.call('product.template', 'upsert_from_catalog', { rows }, { idempotent: true }),
+);
+for (const r of results) {
+  if (r.ok) console.log(r.name, 'done in', r.ms, 'ms');
+  else console.error(r.name, r.error.name, r.error.message);
+}
+
+// Health check: server version and the user the credentials act as
+const health = await fleet.ping();
+// [{ name: 'casablanca', ok: true, value: { version: '20.0', versionInfo: [...], uid: 2 }, ms: 38 }, …]
+```
+
+| Member | Description |
+| --- | --- |
+| `new OdooFleet({ concurrency?, perInstance?, defaults? })` | Limits are whole numbers of at least 1 (`Infinity` for none). Each instance's settings go over `defaults`, key by key |
+| `fleet.add(name, config)` | Adds an instance (returns the fleet). Throws `OdooConfigError` for a name already there or invalid settings |
+| `fleet.remove(name)` | Removes it; returns whether it was there. Calls already queued or running on it still complete |
+| `fleet.has(name)`, `fleet.names()`, `fleet.size` | The registry |
+| `fleet.get(name)` | The instance's `OdooConnect`, for use outside the limits |
+| `fleet.run(name, fn)` | Runs `fn(odoo, name)` under the limits; resolves or rejects with its outcome |
+| `fleet.map(fn, { names? })` | Runs `fn` on every (or each named) instance; resolves with `FleetResult[]` in the order of the names, and never rejects |
+| `fleet.ping({ names? })` | `map` with a health check: `{ version, versionInfo, uid }` per instance; never rejects |
+
+A `FleetResult<T>` is `{ name, ok: true, value, ms }` or `{ name, ok: false, error, ms }`. `ms` is the time spent on the instance (its first authentication included, the wait in the queue excluded); an unknown name gives `ok: false` with an `OdooConfigError` and `ms: 0`.
+
+**Order.** Calls wait in a queue. Those of one instance start in the order they were made. Across instances, the instances take turns in the order they began waiting, so one instance with a long backlog does not hold up the others.
+
+**Authentication.** Each connection authenticates on its first call, once, even when several calls start together; if that fails, the next call tries again. With `json2` the key goes with every call, so this only checks it: there is nothing to refresh. With a session (`jsonrpc`), a call that fails with `OdooSessionExpiredError` drops the session and the next call logs in again; the failed call is not sent again (it may have changed data), but `ping()` logs in again and repeats its read. Over `json2`, `ping()` costs two calls (`GET /web/version` and `res.users.context_get`), three on a connection's first use.
 
 <h2>
   <img src=".github/assets/logo.svg" alt="logo" width="24" style="vertical-align: middle;"/>
@@ -804,6 +934,8 @@ ODOO_PASSWORD=secret
 # or
 ODOO_API_KEY=your-api-key
 ```
+
+`tests/integration/odoo20.live.test.ts` runs against a real Odoo 19 or later when `ODOO_LIVE_URL`, `ODOO_LIVE_DB` and `ODOO_LIVE_API_KEY` are set (it is skipped otherwise). It creates, changes and deletes one partner, so point it at a test database.
 
 Please see [CONTRIBUTING.md](CONTRIBUTING.md) for details on how to get started.
 
