@@ -1,28 +1,38 @@
 // ─── Connection & Config ─────────────────────────────────────────────────────
 
-export type OdooProtocol = "jsonrpc" | "xmlrpc";
+/**
+ * - `jsonrpc`: the web client's `/web/dataset/call_kw`, with a session cookie.
+ * - `xmlrpc`: `/xmlrpc/2/*`, deprecated in Odoo 19 and scheduled for removal
+ *   in Odoo 22.
+ * - `json2`: Odoo's JSON-2 API (`/json/2/{model}/{method}`, Odoo 19+), with
+ *   an API key as bearer token. The API Odoo recommends from Odoo 20.
+ */
+export type OdooProtocol = "jsonrpc" | "xmlrpc" | "json2";
 
 /** Supported Odoo major versions */
-export type OdooVersion = 14 | 15 | 16 | 17 | 18 | 19;
+export type OdooVersion = 14 | 15 | 16 | 17 | 18 | 19 | 20;
 
 export interface OdooConfig {
   /** Base URL of the Odoo instance (e.g. https://mycompany.odoo.com) */
   url: string;
   /** Database name */
   db: string;
-  /** Username (email) — required for password auth */
+  /** Username (email) — required for password auth. Not used by `json2`. */
   username?: string;
-  /** Password — required for password auth */
+  /** Password — required for password auth. Not used by `json2`. */
   password?: string;
-  /** API Key — alternative to username/password (Odoo 14+) */
+  /**
+   * API Key — alternative to username/password (Odoo 14+). Required with
+   * `protocol: 'json2'`, where it is the only credential.
+   */
   apiKey?: string;
   /**
    * Start from an existing session (with its `sessionId`) instead of calling
    * `authenticate()`. A session is an HTTP cookie, so it only works over
-   * JSON-RPC: it cannot be combined with `protocol: 'xmlrpc'`.
+   * JSON-RPC: it cannot be combined with `protocol: 'xmlrpc'` or `'json2'`.
    */
   session?: OdooSession;
-  /** Default protocol. Defaults to 'jsonrpc' */
+  /** Default protocol. Defaults to 'jsonrpc'. `json2` needs Odoo 19+. */
   protocol?: OdooProtocol;
   /** Request timeout in milliseconds. Defaults to 30000 */
   timeout?: number;
@@ -33,12 +43,13 @@ export interface OdooConfig {
   /** Additional default context merged into every RPC call */
   context?: OdooContext;
   /**
-   * Odoo major version (14–19). Controls version-specific API behavior:
+   * Odoo major version (14–20). Controls version-specific API behavior:
    * - ≤16: uses `/web/dataset/call_kw` and `/web/dataset/search_read`
    * - 17+: uses `/web/dataset/call_kw/{model}/{method}`, search_read via call_kw
    * - 19+: `name_search` uses positional args instead of kwargs
+   * - `protocol: 'json2'` needs 19 or later.
    *
-   * Defaults to `19` (latest).
+   * Defaults to `20` (latest).
    */
   version?: OdooVersion;
 }
@@ -139,6 +150,26 @@ export interface SearchOptions {
 
 export interface WriteValues {
   [field: string]: OdooFieldValue;
+}
+
+/** Options of `orm.call()`. */
+export interface CallOptions {
+  /**
+   * The records the method runs on (its `self`). Leave out for a method that
+   * takes no records (`@api.model`), such as `search_read` or `create`.
+   */
+  ids?: number[];
+  /** Additional context, merged over `config.context`. */
+  context?: OdooContext;
+}
+
+// ─── Server version ──────────────────────────────────────────────────────────
+
+export interface OdooServerVersion {
+  /** e.g. "20.0" or "20.0-20261203" */
+  version: string;
+  /** e.g. [20, 0, 0, "final", 0, ""] */
+  versionInfo: (number | string)[];
 }
 
 // ─── Records ─────────────────────────────────────────────────────────────────

@@ -1,3 +1,4 @@
+import { Json2Client } from "../clients/json2.client.js";
 import { JsonRpcClient } from "../clients/jsonrpc.client.js";
 import { XmlRpcClient } from "../clients/xmlrpc.client.js";
 import {
@@ -15,6 +16,7 @@ export class AuthService {
     private readonly config: OdooConfig,
     private readonly jsonRpc: JsonRpcClient,
     private readonly xmlRpc: XmlRpcClient,
+    private readonly json2?: Json2Client,
   ) {
     if (config.session) this.startFromSession(config.session);
   }
@@ -24,11 +26,16 @@ export class AuthService {
   /**
    * Authenticates against Odoo and stores the session.
    *
-   * - Prefers API key auth (Odoo 14+) when `config.apiKey` is set.
+   * - With `protocol: 'json2'`, checks the API key and learns its user.
+   * - Else prefers API key auth (Odoo 14+) when `config.apiKey` is set.
    * - Falls back to username/password via the configured protocol.
    */
   async authenticate(): Promise<OdooSession> {
     this.validateConfig();
+
+    if (this.config.protocol === "json2") {
+      return this.authenticateJson2();
+    }
 
     if (this.config.apiKey) {
       return this.authenticateWithApiKey();
@@ -64,9 +71,9 @@ export class AuthService {
   // ─── Private ──────────────────────────────────────────────────────────────
 
   private startFromSession(session: OdooSession): void {
-    if (this.config.protocol === "xmlrpc") {
+    if (this.config.protocol === "xmlrpc" || this.config.protocol === "json2") {
       throw new OdooConfigError(
-        "config.session cannot be used with protocol 'xmlrpc': a session is a cookie and only works over JSON-RPC",
+        `config.session cannot be used with protocol '${this.config.protocol}': a session is a cookie and only works over JSON-RPC`,
       );
     }
     if (!session.sessionId) {
@@ -145,9 +152,55 @@ export class AuthService {
     return this.session;
   }
 
+  /**
+   * JSON-2 authenticates every call with the key, so there is no session to
+   * open: this checks the key by asking which user it acts as (two reads,
+   * both retried on network failures).
+   */
+  private async authenticateJson2(): Promise<OdooSession> {
+    if (!this.json2) {
+      throw new OdooConfigError("protocol 'json2' needs a Json2Client");
+    }
+    // An invalid key is answered 401, thrown as OdooAuthenticationError.
+    const context = await this.json2.call<{ uid?: number } | null>(
+      "res.users",
+      "context_get",
+      {},
+      { retry: true },
+    );
+    const uid = context?.uid;
+    if (!uid) {
+      throw new OdooAuthenticationError(
+        "API key authentication failed — Odoo named no user for it",
+      );
+    }
+
+    const [user] = await this.json2.call<
+      { login?: string; partner_id?: [number, string] | false }[]
+    >("res.users", "read", { ids: [uid], fields: ["login", "partner_id"] });
+
+    const session: OdooSession = {
+      uid,
+      db: this.config.db,
+      username: user?.login ?? this.config.username ?? "api-key-user",
+    };
+    if (user?.partner_id) session.partnerDisplayName = user.partner_id[1];
+    this.session = session;
+    return session;
+  }
+
   private validateConfig(): void {
     if (!this.config.url) throw new OdooConfigError("config.url is required");
     if (!this.config.db) throw new OdooConfigError("config.db is required");
+
+    if (this.config.protocol === "json2") {
+      if (!this.config.apiKey) {
+        throw new OdooConfigError(
+          "config.apiKey is required with protocol 'json2'",
+        );
+      }
+      return;
+    }
 
     if (!this.config.apiKey) {
       if (!this.config.username) {

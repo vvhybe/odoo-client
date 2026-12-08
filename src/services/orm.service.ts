@@ -1,7 +1,10 @@
+import { Json2Client } from "../clients/json2.client.js";
 import { JsonRpcClient } from "../clients/jsonrpc.client.js";
 import { XmlRpcClient } from "../clients/xmlrpc.client.js";
+import { OdooConfigError } from "../errors/odoo.errors.js";
 
 import type {
+  CallOptions,
   OdooConfig,
   OdooDomain,
   OdooRecord,
@@ -17,6 +20,13 @@ import type { SearchReadResult } from "../types/rpc.types.js";
 import type { XmlRpcValue } from "../utils/xmlrpc.serialiser.js";
 import type { AuthService } from "./auth.service.js";
 
+/** A JSON-2 call: the records and the keyword arguments. */
+interface Json2Request {
+  ids?: number[];
+  kwargs?: Record<string, unknown>;
+  context?: OdooContext | undefined;
+}
+
 export class OrmService {
   private readonly defaultContext: OdooContext;
   private readonly version: number;
@@ -26,9 +36,10 @@ export class OrmService {
     private readonly auth: AuthService,
     private readonly jsonRpc: JsonRpcClient,
     private readonly xmlRpc: XmlRpcClient,
+    private readonly json2?: Json2Client,
   ) {
     this.defaultContext = config.context ?? {};
-    this.version = config.version ?? 19;
+    this.version = config.version ?? 20;
   }
 
   // ─── Read operations ──────────────────────────────────────────────────────
@@ -42,6 +53,20 @@ export class OrmService {
     domain: OdooDomain = [],
     options: SearchReadOptions = {},
   ): Promise<T[]> {
+    // JSON-2 takes keywords only; an unset limit means no limit, as in Odoo.
+    if (this.isJson2) {
+      return this.json2Call<T[]>(model, "search_read", {
+        kwargs: {
+          domain,
+          fields: options.fields,
+          offset: options.offset,
+          limit: options.limit,
+          order: options.order,
+        },
+        context: options.context,
+      });
+    }
+
     if (this.config.protocol === "xmlrpc") {
       return this.xmlRpcExecuteKw<T[]>(model, "search_read", [domain], {
         fields: options.fields ?? [],
@@ -84,6 +109,13 @@ export class OrmService {
     ids: number[],
     options: ReadOptions = {},
   ): Promise<T[]> {
+    if (this.isJson2) {
+      return this.json2Call<T[]>(model, "read", {
+        ids,
+        kwargs: { fields: options.fields },
+        context: options.context,
+      });
+    }
     return this.callKw<T[]>(model, "read", [ids], {
       fields: options.fields ?? [],
       context: this.mergeContext(options.context),
@@ -98,6 +130,17 @@ export class OrmService {
     domain: OdooDomain = [],
     options: SearchOptions = {},
   ): Promise<number[]> {
+    if (this.isJson2) {
+      return this.json2Call<number[]>(model, "search", {
+        kwargs: {
+          domain,
+          offset: options.offset,
+          limit: options.limit,
+          order: options.order,
+        },
+        context: options.context,
+      });
+    }
     return this.callKw<number[]>(model, "search", [domain], {
       limit: options.limit ?? 0,
       offset: options.offset ?? 0,
@@ -114,6 +157,12 @@ export class OrmService {
     domain: OdooDomain = [],
     context?: OdooContext,
   ): Promise<number> {
+    if (this.isJson2) {
+      return this.json2Call<number>(model, "search_count", {
+        kwargs: { domain },
+        context,
+      });
+    }
     return this.callKw<number>(model, "search_count", [domain], {
       context: this.mergeContext(context),
     });
@@ -130,6 +179,14 @@ export class OrmService {
     limit = 8,
     context?: OdooContext,
   ): Promise<[number, string][]> {
+    // JSON-2 (Odoo 19+): name_search(name, domain, operator, limit)
+    if (this.isJson2) {
+      return this.json2Call<[number, string][]>(model, "name_search", {
+        kwargs: { name, domain, limit },
+        context,
+      });
+    }
+
     // Odoo 19+: name_search uses positional args [name, domain]
     if (this.version >= 19) {
       return this.callKw<[number, string][]>(
@@ -178,6 +235,14 @@ export class OrmService {
     values: WriteValues,
     context?: OdooContext,
   ): Promise<number> {
+    if (this.isJson2) {
+      // create(vals_list) returns the new records, sent as their ids.
+      const [id] = await this.json2Call<number[]>(model, "create", {
+        kwargs: { vals_list: [values] },
+        context,
+      });
+      return id!;
+    }
     return this.callKw<number>(model, "create", [values], {
       context: this.mergeContext(context),
     });
@@ -185,13 +250,20 @@ export class OrmService {
 
   /**
    * Creates multiple records at once (Odoo 16+ supports list of dicts).
-   * Falls back to sequential creates on older versions.
+   * Falls back to sequential creates on older versions; never over JSON-2,
+   * where every server takes a list.
    */
   async createMany(
     model: string,
     valuesList: WriteValues[],
     context?: OdooContext,
   ): Promise<number[]> {
+    if (this.isJson2) {
+      return this.json2Call<number[]>(model, "create", {
+        kwargs: { vals_list: valuesList },
+        context,
+      });
+    }
     try {
       const result = await this.callKw<number | number[]>(
         model,
@@ -219,6 +291,13 @@ export class OrmService {
     values: WriteValues,
     context?: OdooContext,
   ): Promise<boolean> {
+    if (this.isJson2) {
+      return this.json2Call<boolean>(model, "write", {
+        ids,
+        kwargs: { vals: values },
+        context,
+      });
+    }
     return this.callKw<boolean>(model, "write", [ids, values], {
       context: this.mergeContext(context),
     });
@@ -232,6 +311,9 @@ export class OrmService {
     ids: number[],
     context?: OdooContext,
   ): Promise<boolean> {
+    if (this.isJson2) {
+      return this.json2Call<boolean>(model, "unlink", { ids, context });
+    }
     return this.callKw<boolean>(model, "unlink", [ids], {
       context: this.mergeContext(context),
     });
@@ -249,6 +331,12 @@ export class OrmService {
   ): Promise<OdooFieldsGet> {
     // fields_get(allfields=None, attributes=None): the attributes go by
     // keyword; a positional list would be read as the field names to return.
+    if (this.isJson2) {
+      return this.json2Call<OdooFieldsGet>(model, "fields_get", {
+        kwargs: { attributes },
+        context,
+      });
+    }
     return this.callKw<OdooFieldsGet>(model, "fields_get", [], {
       ...(attributes ? { attributes } : {}),
       context: this.mergeContext(context),
@@ -256,8 +344,11 @@ export class OrmService {
   }
 
   /**
-   * Calls any public model method directly.
+   * Calls any public model method directly, with positional `args`.
    * Use this for custom methods not covered by the CRUD helpers.
+   *
+   * JSON-2 has no positional arguments: over `json2`, `args` must be empty
+   * (use `call()`, which passes the records and every argument by keyword).
    */
   async callMethod<T = unknown>(
     model: string,
@@ -266,7 +357,46 @@ export class OrmService {
     kwargs: Record<string, unknown> = {},
     context?: OdooContext,
   ): Promise<T> {
+    if (this.isJson2) {
+      if (args.length) {
+        throw new OdooConfigError(
+          `JSON-2 takes keyword arguments only: call ${model}.${method} with orm.call(model, method, kwargs, { ids })`,
+        );
+      }
+      return this.json2Call<T>(model, method, { kwargs, context });
+    }
     return this.callKw<T>(model, method, args, {
+      ...kwargs,
+      context: this.mergeContext(context),
+    });
+  }
+
+  /**
+   * Calls any public model method, every argument by keyword: the form
+   * JSON-2 requires, and one that works over every protocol.
+   *
+   * Sent once unless the method is one of the ORM's readers.
+   *
+   * @example
+   * // A record method: the records go in `ids`
+   * await orm.call('sale.order', 'action_confirm', {}, { ids: [42] });
+   */
+  async call<T = unknown>(
+    model: string,
+    method: string,
+    kwargs: Record<string, unknown> = {},
+    options: CallOptions = {},
+  ): Promise<T> {
+    const { ids, context } = options;
+    if (this.isJson2) {
+      return this.json2Call<T>(model, method, {
+        ...(ids && { ids }),
+        kwargs,
+        context,
+      });
+    }
+    // call_kw takes the records as the first positional argument.
+    return this.callKw<T>(model, method, ids ? [ids] : [], {
       ...kwargs,
       context: this.mergeContext(context),
     });
@@ -307,6 +437,10 @@ export class OrmService {
 
   // ─── Internals ────────────────────────────────────────────────────────────
 
+  private get isJson2(): boolean {
+    return this.config.protocol === "json2";
+  }
+
   private callKw<T>(
     model: string,
     method: string,
@@ -335,6 +469,30 @@ export class OrmService {
       args as XmlRpcValue[],
       kwargs as Record<string, XmlRpcValue>,
     ) as Promise<T>;
+  }
+
+  /**
+   * One JSON-2 call. Keyword arguments left undefined are not sent, so the
+   * method's own defaults apply; the context is sent when it has a key.
+   * The API key authenticates the call itself: no session is needed.
+   */
+  private json2Call<T>(
+    model: string,
+    method: string,
+    request: Json2Request,
+  ): Promise<T> {
+    if (!this.json2) {
+      throw new OdooConfigError("protocol 'json2' needs a Json2Client");
+    }
+    const body: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(request.kwargs ?? {})) {
+      if (value !== undefined) body[key] = value;
+    }
+    if (request.ids) body["ids"] = request.ids;
+    const context = this.mergeContext(request.context);
+    if (Object.keys(context).length) body["context"] = context;
+
+    return this.json2.call<T>(model, method, body);
   }
 
   private mergeContext(ctx?: OdooContext): OdooContext {

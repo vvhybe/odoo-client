@@ -1,10 +1,15 @@
+import { Json2Client } from "./clients/json2.client.js";
 import { JsonRpcClient } from "./clients/jsonrpc.client.js";
 import { XmlRpcClient } from "./clients/xmlrpc.client.js";
 import { OdooConfigError } from "./errors/odoo.errors.js";
 import { AuthService } from "./services/auth.service.js";
 import { OrmService } from "./services/orm.service.js";
 
-import type { OdooConfig, OdooSession } from "./types/index.js";
+import type {
+  OdooConfig,
+  OdooServerVersion,
+  OdooSession,
+} from "./types/index.js";
 import type { RetryOptions } from "./utils/retry.js";
 
 const DEFAULTS = {
@@ -12,7 +17,7 @@ const DEFAULTS = {
   timeout: 30_000,
   retries: 3,
   retryDelay: 500,
-  version: 19,
+  version: 20,
 } as const;
 
 /**
@@ -48,6 +53,9 @@ export class OdooConnect {
   /** Direct XML-RPC client */
   readonly xmlRpc: XmlRpcClient;
 
+  /** Direct JSON-2 client (Odoo 19+), authenticated by `config.apiKey` */
+  readonly json2: Json2Client;
+
   private readonly config: Required<
     Pick<
       OdooConfig,
@@ -65,6 +73,18 @@ export class OdooConnect {
   constructor(userConfig: OdooConfig) {
     if (!userConfig.url) throw new OdooConfigError("config.url is required");
     if (!userConfig.db) throw new OdooConfigError("config.db is required");
+    if (userConfig.protocol === "json2") {
+      if (!userConfig.apiKey) {
+        throw new OdooConfigError(
+          "config.apiKey is required with protocol 'json2'",
+        );
+      }
+      if (userConfig.version !== undefined && userConfig.version < 19) {
+        throw new OdooConfigError(
+          "protocol 'json2' needs Odoo 19 or later: use 'jsonrpc' or 'xmlrpc'",
+        );
+      }
+    }
 
     this.config = {
       ...DEFAULTS,
@@ -90,13 +110,29 @@ export class OdooConnect {
       retryOptions,
     );
 
-    this.auth = new AuthService(this.config, this.jsonRpc, this.xmlRpc);
+    this.json2 = new Json2Client(
+      this.config.url,
+      this.config.timeout,
+      retryOptions,
+      {
+        ...(this.config.apiKey !== undefined && { apiKey: this.config.apiKey }),
+        db: this.config.db,
+      },
+    );
+
+    this.auth = new AuthService(
+      this.config,
+      this.jsonRpc,
+      this.xmlRpc,
+      this.json2,
+    );
 
     this.orm = new OrmService(
       this.config,
       this.auth,
       this.jsonRpc,
       this.xmlRpc,
+      this.json2,
     );
   }
 
@@ -127,9 +163,30 @@ export class OdooConnect {
 
   /**
    * Clears the session. The next ORM call will require re-authentication.
+   * Over JSON-2 every call carries the API key, so ORM calls keep working.
    */
   disconnect(): void {
     this.auth.clearSession();
+  }
+
+  /**
+   * The server's version, without authentication, over the configured
+   * protocol: `GET /web/version` (json2), `/web/webclient/version_info`
+   * (jsonrpc) or `common.version` (xmlrpc). Retried on network failures.
+   */
+  async serverVersion(): Promise<OdooServerVersion> {
+    if (this.config.protocol === "json2") return this.json2.serverVersion();
+    if (this.config.protocol === "xmlrpc") {
+      const info = (await this.xmlRpc.version()) as {
+        server_version: string;
+        server_version_info: (number | string)[];
+      };
+      return {
+        version: info.server_version,
+        versionInfo: info.server_version_info,
+      };
+    }
+    return this.jsonRpc.serverVersion();
   }
 
   // ─── Factory ──────────────────────────────────────────────────────────────
@@ -159,6 +216,11 @@ export * from "./errors/odoo.errors.js";
 export { OrmService } from "./services/orm.service.js";
 export { AuthService } from "./services/auth.service.js";
 export { JsonRpcClient } from "./clients/jsonrpc.client.js";
+export { Json2Client } from "./clients/json2.client.js";
+export type {
+  Json2CallBody,
+  Json2ClientOptions,
+} from "./clients/json2.client.js";
 export { XmlRpcClient } from "./clients/xmlrpc.client.js";
 export {
   generateModelTypes,

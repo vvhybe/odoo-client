@@ -26,7 +26,7 @@ Writes TypeScript interfaces for the given Odoo models from fields_get.
 Without --out, prints them.
 
 Environment: ODOO_URL, ODOO_DB, ODOO_USERNAME, and ODOO_PASSWORD or ODOO_API_KEY.
-Optional: ODOO_VERSION (14-19, default 19).
+Optional: ODOO_VERSION (14-20, default 20).
 `;
 
 /** The `fields_get` attributes the generator reads. */
@@ -172,8 +172,8 @@ function configFromEnv(
   // An empty value (common for unset CI variables) means "not set".
   if (env.ODOO_VERSION) {
     const version = Number(env.ODOO_VERSION);
-    if (!/^\d+$/.test(env.ODOO_VERSION) || version < 14 || version > 19) {
-      return "ODOO_VERSION must be a whole number from 14 to 19.";
+    if (!/^\d+$/.test(env.ODOO_VERSION) || version < 14 || version > 20) {
+      return "ODOO_VERSION must be a whole number from 14 to 20.";
     }
     config.version = version as OdooVersion;
   }

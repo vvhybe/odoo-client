@@ -3,6 +3,12 @@ import type { JsonRpcErrorData } from "../types/index.js";
 // ─── Base ─────────────────────────────────────────────────────────────────────
 
 export class OdooError extends Error {
+  /**
+   * HTTP status of the answer that carried the error. Set for JSON-2 calls,
+   * where the status is how Odoo reports an error (401, 403, 404, 422, 500…).
+   */
+  declare readonly status?: number;
+
   constructor(
     message: string,
     public readonly code?: number | string,
@@ -95,9 +101,10 @@ export class OdooValidationError extends OdooError {
 }
 
 export class OdooNotFoundError extends OdooError {
-  constructor(model: string, id: number | number[]) {
+  /** @param message Odoo's own message, when it sent one. */
+  constructor(model: string, id: number | number[], message?: string) {
     const ids = Array.isArray(id) ? id.join(", ") : id;
-    super(`Record(s) not found: ${model}(${ids})`, "NOT_FOUND");
+    super(message || `Record(s) not found: ${model}(${ids})`, "NOT_FOUND");
     this.name = "OdooNotFoundError";
   }
 }
@@ -166,6 +173,7 @@ export function createOdooError(
     return new OdooNotFoundError(
       (data?.context?.["model"] as string) ?? "unknown",
       [],
+      data?.message,
     );
   }
 
@@ -217,4 +225,63 @@ export function createOdooFaultError(
       arguments: [],
     },
   );
+}
+
+// ─── JSON-2 ──────────────────────────────────────────────────────────────────
+
+/**
+ * The body of a JSON-2 error answer, as Odoo's `serialize_exception` writes
+ * it: the same fields as JSON-RPC's `error.data`, plus a `timestamp`.
+ */
+export interface Json2ErrorBody extends JsonRpcErrorData {
+  timestamp?: number;
+}
+
+/** Statuses a proxy or an overloaded server answers: worth another try. */
+const TRANSIENT_STATUSES = new Set([408, 429, 502, 503, 504]);
+
+/**
+ * Maps a JSON-2 error answer to the most specific typed OdooError subclass,
+ * and sets its `status`.
+ *
+ * - An Odoo exception the library knows is mapped by its class in
+ *   `body.name`, as over JSON-RPC: `AccessDenied` (403) and an invalid key
+ *   (401) give `OdooAuthenticationError`, `AccessError` (403)
+ *   `OdooAccessError`, `MissingError` (404) `OdooNotFoundError`, `UserError`
+ *   and `ValidationError` (422) `OdooValidationError`.
+ * - A write made with a read-only API key (Odoo 20, `ro_…`) fails in the
+ *   database (500, `ReadOnlySqlTransaction`): `OdooAccessError`.
+ * - Otherwise 401 gives `OdooAuthenticationError` and 403 `OdooAccessError`;
+ *   an unknown model or method (404), bad arguments (422) and server
+ *   exceptions (500) give `OdooRpcError`, with the body as its `data`.
+ * - An answer that is not Odoo's JSON (`body` undefined) came from a proxy or
+ *   a server without JSON-2: 408, 429, 502, 503 and 504 give
+ *   `OdooNetworkError`, which reads retry; any other status `OdooRpcError`.
+ */
+export function createJson2Error(
+  status: number,
+  body: Json2ErrorBody | undefined,
+  fallbackMessage: string,
+): OdooError {
+  const message = body?.message || fallbackMessage;
+  const named = body ? createOdooError(status, message, body) : undefined;
+
+  let error: OdooError;
+  if (named && !(named instanceof OdooRpcError)) {
+    error = named;
+  } else if (/ReadOnlySqlTransaction/.test(body?.name ?? "")) {
+    error = new OdooAccessError(
+      `${message.trim()} (a read-only API key cannot change data)`,
+    );
+  } else if (status === 401) {
+    error = new OdooAuthenticationError(message);
+  } else if (status === 403) {
+    error = new OdooAccessError(message);
+  } else if (!body && TRANSIENT_STATUSES.has(status)) {
+    error = new OdooNetworkError(message);
+  } else {
+    error = named ?? new OdooRpcError(message, status);
+  }
+  (error as { status?: number }).status = status;
+  return error;
 }
