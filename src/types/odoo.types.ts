@@ -161,6 +161,13 @@ export interface CallOptions {
   ids?: number[];
   /** Additional context, merged over `config.context`. */
   context?: OdooContext;
+  /**
+   * The method is safe to send twice: a read, or an idempotent upsert. It is
+   * then retried on network failures and timeouts, as reads are. Defaults to
+   * whether the method is one of the ORM's own readers: any other call is
+   * sent once, because after a lost answer Odoo may already have applied it.
+   */
+  idempotent?: boolean;
 }
 
 // ─── Server version ──────────────────────────────────────────────────────────

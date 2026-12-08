@@ -20,11 +20,12 @@ import type { SearchReadResult } from "../types/rpc.types.js";
 import type { XmlRpcValue } from "../utils/xmlrpc.serialiser.js";
 import type { AuthService } from "./auth.service.js";
 
-/** A JSON-2 call: the records and the keyword arguments. */
+/** A JSON-2 call: the records, the keyword arguments, and how to send it. */
 interface Json2Request {
   ids?: number[];
   kwargs?: Record<string, unknown>;
   context?: OdooContext | undefined;
+  retry?: boolean | undefined;
 }
 
 export class OrmService {
@@ -375,11 +376,18 @@ export class OrmService {
    * Calls any public model method, every argument by keyword: the form
    * JSON-2 requires, and one that works over every protocol.
    *
-   * Sent once unless the method is one of the ORM's readers.
+   * Sent once unless the method is one of the ORM's readers, or
+   * `options.idempotent` says it is safe to send twice (an idempotent
+   * upsert): then it is retried on network failures and timeouts.
    *
    * @example
    * // A record method: the records go in `ids`
    * await orm.call('sale.order', 'action_confirm', {}, { ids: [42] });
+   *
+   * // A model method the server makes idempotent: let the library retry it
+   * await orm.call('product.template', 'upsert_from_catalog', { rows }, {
+   *   idempotent: true,
+   * });
    */
   async call<T = unknown>(
     model: string,
@@ -387,19 +395,23 @@ export class OrmService {
     kwargs: Record<string, unknown> = {},
     options: CallOptions = {},
   ): Promise<T> {
-    const { ids, context } = options;
+    const { ids, context, idempotent } = options;
     if (this.isJson2) {
       return this.json2Call<T>(model, method, {
         ...(ids && { ids }),
         kwargs,
         context,
+        retry: idempotent,
       });
     }
     // call_kw takes the records as the first positional argument.
-    return this.callKw<T>(model, method, ids ? [ids] : [], {
-      ...kwargs,
-      context: this.mergeContext(context),
-    });
+    return this.callKw<T>(
+      model,
+      method,
+      ids ? [ids] : [],
+      { ...kwargs, context: this.mergeContext(context) },
+      idempotent,
+    );
   }
 
   // ─── Pagination helper ────────────────────────────────────────────────────
@@ -441,16 +453,20 @@ export class OrmService {
     return this.config.protocol === "json2";
   }
 
+  /** `retry` undefined: decided by the method (reads only). */
   private callKw<T>(
     model: string,
     method: string,
     args: unknown[],
     kwargs: Record<string, unknown> = {},
+    retry?: boolean,
   ): Promise<T> {
     if (this.config.protocol === "xmlrpc") {
-      return this.xmlRpcExecuteKw<T>(model, method, args, kwargs);
+      return this.xmlRpcExecuteKw<T>(model, method, args, kwargs, retry);
     }
-    return this.jsonRpc.callKw<T>(model, method, args, kwargs);
+    return retry === undefined
+      ? this.jsonRpc.callKw<T>(model, method, args, kwargs)
+      : this.jsonRpc.callKw<T>(model, method, args, kwargs, { retry });
   }
 
   private async xmlRpcExecuteKw<T>(
@@ -458,9 +474,10 @@ export class OrmService {
     method: string,
     args: unknown[],
     kwargs: Record<string, unknown> = {},
+    retry?: boolean,
   ): Promise<T> {
     const session = this.auth.requireSession();
-    return this.xmlRpc.executeKw<T & XmlRpcValue>(
+    const call = [
       this.config.db,
       session.uid,
       this.config.password ?? this.config.apiKey ?? "",
@@ -468,6 +485,11 @@ export class OrmService {
       method,
       args as XmlRpcValue[],
       kwargs as Record<string, XmlRpcValue>,
+    ] as const;
+    return (
+      retry === undefined
+        ? this.xmlRpc.executeKw<T & XmlRpcValue>(...call)
+        : this.xmlRpc.executeKw<T & XmlRpcValue>(...call, { retry })
     ) as Promise<T>;
   }
 
@@ -492,7 +514,8 @@ export class OrmService {
     const context = this.mergeContext(request.context);
     if (Object.keys(context).length) body["context"] = context;
 
-    return this.json2.call<T>(model, method, body);
+    const options = request.retry === undefined ? {} : { retry: request.retry };
+    return this.json2.call<T>(model, method, body, options);
   }
 
   private mergeContext(ctx?: OdooContext): OdooContext {

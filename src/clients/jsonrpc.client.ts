@@ -124,12 +124,16 @@ export class JsonRpcClient {
    * Standard ORM calls via call_kw.
    * - Odoo ≤16: `/web/dataset/call_kw`
    * - Odoo 17+: `/web/dataset/call_kw/{model}/{method}`
+   *
+   * @param options.retry retry on network failures and timeouts. Defaults to
+   *   whether `method` is one of the ORM's readers.
    */
   async callKw<T>(
     model: string,
     method: string,
     args: unknown[],
     kwargs: Record<string, unknown> = {},
+    options: { retry?: boolean } = {},
   ): Promise<T> {
     const path =
       this.version >= 16
@@ -139,7 +143,7 @@ export class JsonRpcClient {
     return this.call<T>(
       path,
       { model, method, args, kwargs },
-      { retry: isReadMethod(method) },
+      { retry: options.retry ?? isReadMethod(method) },
     );
   }
 

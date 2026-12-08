@@ -333,6 +333,41 @@ describe("orm.call() retry policy", () => {
     },
   );
 
+  it.each(protocols)(
+    "%s: retries a custom method marked idempotent",
+    async (_label, config) => {
+      const odoo = connect(config);
+      if (config.protocol === "xmlrpc") {
+        (odoo.auth as unknown as { session: unknown }).session = session;
+      }
+      const fetchMock = down();
+      await expect(
+        odoo.orm.call(
+          "product.template",
+          "my_upsert",
+          { rows: [] },
+          { idempotent: true },
+        ),
+      ).rejects.toBeInstanceOf(OdooNetworkError);
+      expect(fetchMock).toHaveBeenCalledTimes(3); // 1 + 2 retries
+    },
+  );
+
+  it("retries an ORM read called through call(), and not with idempotent: false", async () => {
+    const odoo = connect();
+    const fetchMock = down();
+    await expect(
+      odoo.orm.call("res.partner", "search_read", {}),
+    ).rejects.toBeInstanceOf(OdooNetworkError);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    fetchMock.mockClear();
+    await expect(
+      odoo.orm.call("res.partner", "search_read", {}, { idempotent: false }),
+    ).rejects.toBeInstanceOf(OdooNetworkError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ["create", (o: OdooConnect) => o.orm.create("res.partner", { name: "x" })],
     [
